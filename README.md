@@ -36,9 +36,41 @@ Completely decoupled from how slides are made: whether a deck comes from PowerPo
 
 ## Setup
 
-### 1. MCP App Plugin (Antigravity / Cursor / VS Code / Claude Desktop)
+### 1. Connect via Standard MCP (Cursor, Claude Desktop, VS Code, Antigravity, etc.)
 
-Clone the repository and link it into your Harness plugin directory (e.g. Antigravity / Gemini):
+Add `harness-slide-mcp` to any host that supports MCP / `SEP-1865` MCP Apps:
+
+```json
+{
+  "mcpServers": {
+    "harness-slide": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/crrisugi/harness-slide.git",
+        "harness-slide-mcp"
+      ]
+    }
+  }
+}
+```
+
+> Prefer running from a local clone? Point `"command"` to `"uv"` with `["run", "--directory", "/path/to/harness-slide", "harness-slide-mcp"]`.
+
+### 2. Install the Agent Skill & CLI (Claude Code, Codex, Cursor, CI, etc.)
+
+```bash
+# Install the review workflow skill
+npx skills add crrisugi/harness-slide
+
+# Install CLI + MCP server globally via uv
+uv tool install git+https://github.com/crrisugi/harness-slide.git
+```
+
+<details>
+<summary>Optional: Antigravity one-step plugin symlink (loads MCP Server + Skill together)</summary>
+
+Antigravity auto-discovers the root `plugin.json` and `mcp_config.json` when linked into `~/.gemini/config/plugins/harness-slide`:
 
 ```bash
 git clone https://github.com/crrisugi/harness-slide.git
@@ -53,28 +85,7 @@ git clone https://github.com/crrisugi/harness-slide.git
   New-Item -ItemType Junction -Path "$HOME\.gemini\config\plugins\harness-slide" -Target "$PWD\harness-slide"
   ```
 
-Or register `harness-slide-mcp` directly in any MCP Apps client config:
-
-```json
-{
-  "mcpServers": {
-    "harness-slide": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/harness-slide", "harness-slide-mcp"]
-    }
-  }
-}
-```
-
-### 2. Agent Skill & Standalone CLI
-
-```bash
-# Install the review workflow skill (Antigravity, Claude Code, Codex, etc.)
-npx skills add crrisugi/harness-slide
-
-# Install CLI + MCP server globally via uv
-uv tool install git+https://github.com/crrisugi/harness-slide.git
-```
+</details>
 
 ### 3. Check Rendering Backend & Fonts
 

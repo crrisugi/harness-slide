@@ -36,9 +36,41 @@
 
 ## 快速安装
 
-### 1. 作为 MCP App 插件接入（Antigravity / Cursor / VS Code / Claude Desktop）
+### 1. 通过标准 MCP 接入（Cursor、Claude Desktop、VS Code、Antigravity 等通用宿主）
 
-克隆本仓库后软链至宿主的插件目录（以 Antigravity / Gemini 为例）：
+在任意支持 MCP / `SEP-1865` MCP Apps 的客户端配置中添加 `harness-slide-mcp`：
+
+```json
+{
+  "mcpServers": {
+    "harness-slide": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/crrisugi/harness-slide.git",
+        "harness-slide-mcp"
+      ]
+    }
+  }
+}
+```
+
+> 如需基于本地克隆仓库运行，可将 `"command"` 改为 `"uv"`，参数改为 `["run", "--directory", "/path/to/harness-slide", "harness-slide-mcp"]`。
+
+### 2. 安装 Agent Skill 与独立 CLI（Claude Code、Codex、Cursor、CI 等）
+
+```bash
+# 安装 Agent 标准审片工作流
+npx skills add crrisugi/harness-slide
+
+# 全局安装 CLI 与 MCP Server
+uv tool install git+https://github.com/crrisugi/harness-slide.git
+```
+
+<details>
+<summary>可选：Antigravity 插件一键软链（同时加载 MCP Server 与 Skill）</summary>
+
+根目录的 `plugin.json` 与 `mcp_config.json` 支持 Antigravity 自动发现，克隆后软链到 `~/.gemini/config/plugins/harness-slide` 即可一步启用：
 
 ```bash
 git clone https://github.com/crrisugi/harness-slide.git
@@ -53,28 +85,7 @@ git clone https://github.com/crrisugi/harness-slide.git
   New-Item -ItemType Junction -Path "$HOME\.gemini\config\plugins\harness-slide" -Target "$PWD\harness-slide"
   ```
 
-在其他支持 MCP Apps 的客户端中，直接配置启动 `harness-slide-mcp`：
-
-```json
-{
-  "mcpServers": {
-    "harness-slide": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/harness-slide", "harness-slide-mcp"]
-    }
-  }
-}
-```
-
-### 2. 安装 Agent Skill 与独立 CLI
-
-```bash
-# 安装 Agent 标准审片工作流（适配 Antigravity、Claude Code、Codex 等）
-npx skills add crrisugi/harness-slide
-
-# 全局安装 CLI 与 MCP Server
-uv tool install git+https://github.com/crrisugi/harness-slide.git
-```
+</details>
 
 ### 3. 环境与缺失字体诊断
 
