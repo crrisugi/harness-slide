@@ -45,6 +45,11 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
+body {
+  container-type: inline-size;
+  container-name: workbench;
+}
+
 button, input {
   font-family: inherit;
   font-size: inherit;
@@ -388,6 +393,35 @@ button, input {
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 500;
+  min-width: 0;
+}
+
+.card-foot-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.lint-badge, .detail-meta-pill.lint-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.lint-badge.is-warn, .detail-meta-pill.lint-pill.is-warn {
+  background: rgba(217, 119, 6, 0.14);
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  color: var(--hs-changed);
+}
+
+.lint-badge.is-error, .detail-meta-pill.lint-pill.is-error {
+  background: rgba(220, 38, 38, 0.14);
+  border: 1px solid rgba(220, 38, 38, 0.45);
+  color: var(--hs-removed);
 }
 
 .card-sub {
@@ -921,3 +955,38 @@ button, input {
 }
 
 .hidden { display: none !important; }
+
+@container workbench (max-width: 560px) {
+  .topbar {
+    padding: 4px 8px;
+    gap: 4px 6px;
+    min-height: 38px;
+  }
+  .topbar-group { gap: 4px; }
+  .seg button, .toggle-btn, .submit-btn, .accept-btn, .icon-btn {
+    padding: 3px 6px;
+    font-size: 11.5px;
+  }
+  .deck-switcher-btn { max-width: 175px; }
+  .deck-meta { max-width: 115px; }
+  .detail-bar {
+    padding: 5px 8px;
+    gap: 5px;
+  }
+  .detail-title { max-width: 140px; }
+  .main { padding: 8px; }
+  .ann-item { flex-wrap: wrap; }
+}
+
+@container workbench (max-width: 400px) {
+  #col-switch { display: none; }
+  .contact-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .topbar { padding: 4px 6px; }
+  .deck-switcher-btn { max-width: 145px; }
+  .deck-meta { max-width: 90px; }
+  .detail-title { max-width: 100px; }
+  .ann-target-chip { max-width: 140px; }
+}

@@ -23,6 +23,7 @@ from mcp.types import CallToolResult, TextContent
 from harness_slide.align import align_decks
 from harness_slide.bundle import (
     build_mcp_workbench_payload,
+    build_slide_shapes_map,
     encode_png_to_webp_data_uri,
 )
 from harness_slide.extract import extract_deck_snapshot, validate_pptx_file
@@ -73,16 +74,18 @@ MODEL_ONLY_META: dict[str, Any] = {
 }
 
 _IMAGE_CACHE_MAX = 64
+_SHAPES_CACHE_MAX = 16
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 
 class _ServerRuntime:
-    """Thread-safe runtime holding plugin data dir, deck registry, WebP LRU cache, and warm renderer."""
+    """Thread-safe runtime holding plugin data dir, deck registry, WebP/shapes LRU caches, and warm renderer."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._data_dir = self._resolve_initial_data_dir()
         self._image_cache: OrderedDict[tuple[str, int, int, str], tuple[str, dict[str, int]]] = OrderedDict()
+        self._shapes_cache: OrderedDict[str, dict[str, list[dict[str, Any]]]] = OrderedDict()
 
     @staticmethod
     def _resolve_initial_data_dir() -> Path:
@@ -125,17 +128,58 @@ class _ServerRuntime:
     def _write_registry_unlocked(self, reg: dict[str, Any]) -> None:
         _atomic_write_text(self.registry_path, json.dumps(reg, ensure_ascii=False, indent=2))
 
-    def register_deck(self, deck_key: str, entry: dict[str, Any], payload: dict[str, Any]) -> None:
+    def register_deck(
+        self,
+        deck_key: str,
+        entry: dict[str, Any],
+        payload: dict[str, Any],
+        shapes_map: dict[str, list[dict[str, Any]]] | None = None,
+    ) -> None:
         with self._lock:
             reg = self._read_registry_unlocked()
             payload_path = self._data_dir / f"payload_{deck_key}.json"
             _atomic_write_text(payload_path, json.dumps(payload, ensure_ascii=False))
             entry = dict(entry)
             entry["last_payload_path"] = str(payload_path)
+            if shapes_map is not None:
+                shapes_path = self._data_dir / f"shapes_{deck_key}.json"
+                _atomic_write_text(shapes_path, json.dumps(shapes_map, ensure_ascii=False))
+                entry["last_shapes_path"] = str(shapes_path)
+                self._shapes_cache[deck_key] = shapes_map
+                self._shapes_cache.move_to_end(deck_key)
+                while len(self._shapes_cache) > _SHAPES_CACHE_MAX:
+                    self._shapes_cache.popitem(last=False)
             entry["updated_at"] = datetime.now(timezone.utc).isoformat()
             reg["decks"][deck_key] = entry
             reg["latest_deck_key"] = deck_key
             self._write_registry_unlocked(reg)
+
+    def get_slide_shapes(self, deck_key: str, slide_id: str) -> list[dict[str, Any]]:
+        key, entry = self.get_deck_entry(deck_key)
+        if not key or not entry:
+            raise ValueError(f"Unknown deck_key: {deck_key}")
+        with self._lock:
+            cached = self._shapes_cache.get(deck_key)
+            if cached is not None:
+                self._shapes_cache.move_to_end(deck_key)
+                return list(cached.get(slide_id, []))
+
+        shapes_path_raw = entry.get("last_shapes_path")
+        if shapes_path_raw:
+            sp = Path(str(shapes_path_raw))
+            if sp.exists():
+                try:
+                    loaded = json.loads(sp.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        with self._lock:
+                            self._shapes_cache[deck_key] = loaded
+                            self._shapes_cache.move_to_end(deck_key)
+                            while len(self._shapes_cache) > _SHAPES_CACHE_MAX:
+                                self._shapes_cache.popitem(last=False)
+                        return list(loaded.get(slide_id, []))
+                except Exception:
+                    pass
+        return []
 
     def get_deck_entry(self, deck_key: str | None = None) -> tuple[str | None, dict[str, Any] | None]:
         with self._lock:
@@ -460,6 +504,7 @@ def _open_workbench_sync(
                 "prev_renders_dir": None,
             },
             payload,
+            shapes_map=build_slide_shapes_map(mode="diff", report=report),
         )
         return CallToolResult(
             content=[TextContent(type="text", text=_format_workbench_summary(payload))],
@@ -510,6 +555,7 @@ def _open_workbench_sync(
                 "prev_renders_dir": str(res.prev_renders_dir) if res.prev_renders_dir else None,
             },
             payload,
+            shapes_map=build_slide_shapes_map(mode="diff", report=res.report),
         )
         return CallToolResult(
             content=[TextContent(type="text", text=_format_workbench_summary(payload))],
@@ -554,6 +600,7 @@ def _open_workbench_sync(
             "prev_renders_dir": None,
         },
         payload,
+        shapes_map=build_slide_shapes_map(mode="preview", deck=deck),
     )
     return CallToolResult(
         content=[TextContent(type="text", text=_format_workbench_summary(payload))],
@@ -664,6 +711,7 @@ def _publish_review_sync(
             "prev_renders_dir": str(res.prev_renders_dir) if res.prev_renders_dir else None,
         },
         payload,
+        shapes_map=build_slide_shapes_map(mode="diff", report=res.report),
     )
     return CallToolResult(
         content=[TextContent(type="text", text=_format_workbench_summary(payload))],
@@ -992,6 +1040,41 @@ async def get_slide_image(
             slide_index=slide_index,
             version=version,
             quality_tier=quality_tier,
+        )
+    )
+
+
+def _get_slide_shapes_sync(
+    deck_key: str,
+    slide_id: str,
+) -> CallToolResult:
+    shapes = _RUNTIME.get_slide_shapes(deck_key, slide_id)
+    payload = {
+        "deckKey": deck_key,
+        "slideId": slide_id,
+        "shapes": shapes,
+    }
+    return CallToolResult(
+        content=[TextContent(type="text", text=f"Loaded {len(shapes)} shape(s) for {slide_id}.")],
+        structuredContent=payload,
+    )
+
+
+@mcp.tool(
+    name="get_slide_shapes",
+    title="Get Slide Shapes",
+    description="App-only tool: fetch compact OOXML shape hit-test geometry for a single slide on demand.",
+    meta=APP_ONLY_META,
+)
+async def get_slide_shapes(
+    deck_key: str,
+    slide_id: str,
+) -> CallToolResult:
+    return await anyio.to_thread.run_sync(
+        functools.partial(
+            _get_slide_shapes_sync,
+            deck_key=deck_key,
+            slide_id=slide_id,
         )
     )
 

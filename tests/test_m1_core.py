@@ -12,6 +12,7 @@ from harness_slide.align import align_decks
 from harness_slide.bundle import (
     MAX_MCP_TOOL_RESULT_BYTES,
     build_mcp_workbench_payload,
+    build_slide_shapes_map,
     write_diff_bundle,
     write_preview_bundle,
 )
@@ -241,7 +242,23 @@ def test_bundle_machine_reports_and_lightweight_mcp_payload(tmp_path: Path):
     raw = json.dumps(payload, ensure_ascii=False)
     assert len(raw.encode("utf-8")) < MAX_MCP_TOOL_RESULT_BYTES
     assert "data:image/" not in raw
-    assert payload["slides"][2]["shapes"]
+    slide_item = payload["slides"][2]
+    for removed_key in (
+        "shapes",
+        "shapeChanges",
+        "textDiffs",
+        "diffBboxes",
+        "kicker",
+        "charDelta",
+        "sourceMapping",
+        "hasBeforeImg",
+        "hasAfterImg",
+        "hasPrevImg",
+        "prevDiffBboxes",
+    ):
+        assert removed_key not in slide_item
+    shapes_map = build_slide_shapes_map(mode="diff", report=report)
+    assert shapes_map[slide_item["id"]]
 
     # Preview bundle writes only machine-readable ledger + JSON
     art_prev = write_preview_bundle(v1, tmp_path / "out_prev")

@@ -477,6 +477,7 @@ def freeze_deck(
             "baseline_slide_count": deck.slide_count,
             "backend": render_res.backend,
             "missing_fonts": missing_fonts,
+            "missing_fonts_hash": deck.file_hash,
             "publish_count": 0,
             "has_last_published": False,
             "has_prev_published": False,
@@ -697,7 +698,9 @@ def sync_deck(
             )
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    if "missing_fonts" in manifest:
+    after_deck = extract_deck_snapshot(src, script_path=script_path)
+
+    if "missing_fonts" in manifest and manifest.get("missing_fonts_hash") == after_deck.file_hash:
         missing_fonts = [str(f) for f in (manifest.get("missing_fonts") or [])]
     else:
         try:
@@ -705,6 +708,7 @@ def sync_deck(
         except Exception:
             missing_fonts = []
         manifest["missing_fonts"] = missing_fonts
+        manifest["missing_fonts_hash"] = after_deck.file_hash
 
     warnings: list[str] = []
 
@@ -714,8 +718,6 @@ def sync_deck(
     prev_dir = sdir / "prev_published"
     current_renders = sdir / "current" / "renders"
     current_renders.mkdir(parents=True, exist_ok=True)
-
-    after_deck = extract_deck_snapshot(src, script_path=script_path)
 
     has_last_pub = (last_pub_dir / "deck.pptx").exists()
     has_prev_dir = (prev_dir / "deck.pptx").exists()

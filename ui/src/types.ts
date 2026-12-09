@@ -27,32 +27,6 @@ export interface ShapeHit {
   text: string;
 }
 
-export interface DiffBBox {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  area_pct: number;
-}
-
-export interface ShapeChange {
-  shape_id: number | null;
-  shape_name: string;
-  kind: string;
-  categories: ChangeCategory[];
-  before_bbox_norm: [number, number, number, number] | null;
-  after_bbox_norm: [number, number, number, number] | null;
-  before_text: string;
-  after_text: string;
-}
-
-export interface SourceMapping {
-  function_name: string;
-  line_start: number;
-  line_end: number;
-  script_path: string;
-}
-
 export interface SlideItem {
   id: string;
   status: "unchanged" | "modified" | "added" | "removed";
@@ -64,21 +38,12 @@ export interface SlideItem {
   hidden: boolean;
   title: string;
   section: string;
-  kicker: string;
-  charDelta: number;
   diffRatioPct: number | null;
-  diffBboxes: DiffBBox[];
   changeCategories: ChangeCategory[];
-  shapeChanges: ShapeChange[];
-  shapes: ShapeHit[];
-  sourceMapping: SourceMapping | null;
-  hasBeforeImg: boolean;
-  hasAfterImg: boolean;
-  hasPrevImg: boolean;
+  shapes?: ShapeHit[];
   prevIndex?: number | null;
   prevChanged?: boolean;
   prevDiffRatioPct?: number | null;
-  prevDiffBboxes?: DiffBBox[];
   prevChangeCategories?: ChangeCategory[];
 }
 

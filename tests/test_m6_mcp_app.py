@@ -84,6 +84,11 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         assert not re.search(r"<(?:script|link)[^>]+https?://", rc.content, re.IGNORECASE)
         assert "webgl2" in rc.content.lower()
         assert "get_slide_image" in rc.content
+        assert "get_slide_shapes" in rc.content
+        assert "detail-lint" in rc.content
+        assert "lint-badge" in rc.content
+        assert "@container" in rc.content
+        assert "确认打回" in rc.content or "\\u786e\\u8ba4\\u6253\\u56de" in rc.content.lower()
         assert "updateModelContext" in rc.content
         assert "list_available_decks" in rc.content
         assert "load_deck" in rc.content
@@ -97,6 +102,7 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         assert "list_available_decks" in tools
         assert "load_deck" in tools
         assert "get_slide_image" in tools
+        assert "get_slide_shapes" in tools
 
         aux_pane_tools = [
             name
@@ -114,6 +120,7 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         assert tools["check_pre_edit_status"].meta["ui"]["visibility"] == ["model"]
         assert tools["resolve_review_annotations"].meta["ui"]["visibility"] == ["model"]
         assert tools["get_slide_image"].meta["ui"]["visibility"] == ["app"]
+        assert tools["get_slide_shapes"].meta["ui"]["visibility"] == ["app"]
         assert tools["save_annotation"].meta["ui"]["visibility"] == ["app"]
         assert tools["list_available_decks"].meta["ui"]["visibility"] == ["app"]
         assert tools["load_deck"].meta["ui"]["visibility"] == ["app"]
@@ -137,8 +144,21 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         assert sc["mode"] == "preview"
         assert (state_dir / "manifest.json").exists()
         assert len(sc["slides"]) == 1
-        assert len(sc["slides"][0]["shapes"]) >= 2
+        assert "shapes" not in sc["slides"][0]
+        assert "shapeChanges" not in sc["slides"][0]
+        assert "textDiffs" not in sc["slides"][0]
         deck_key = sc["deckKey"]
+
+        # 4a. App-only get_slide_shapes returns compact OOXML shapes (both from memory cache & disk fallback)
+        shapes_res = (
+            await mcp_server.get_slide_shapes(deck_key=deck_key, slide_id=sc["slides"][0]["id"])
+        ).structuredContent
+        assert len(shapes_res["shapes"]) >= 2
+        mcp_server._RUNTIME._shapes_cache.clear()
+        shapes_disk = (
+            await mcp_server.get_slide_shapes(deck_key=deck_key, slide_id=sc["slides"][0]["id"])
+        ).structuredContent
+        assert len(shapes_disk["shapes"]) >= 2
 
         # 4b. Single-file self-service switcher (app-only tools)
         listed = (await mcp_server.list_available_decks(directory=str(tmp_path))).structuredContent
@@ -295,6 +315,22 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         statuses_by_id = {a["id"]: a["status"] for a in addr_bulk["annotations"]}
         assert statuses_by_id[ann_id] == "resolved"
         assert statuses_by_id[ann2_id] == "addressed"
+
+        # Rejecting an addressed annotation via save_annotation(status="open") appends reason cleanly
+        rejected = (
+            await mcp_server.save_annotation(
+                deck_key=pub2["deckKey"],
+                annotation_id=ann2_id,
+                slide_index=1,
+                note="Second pass note [打回: 配色仍偏暗]",
+                kind="point",
+                x=0.5,
+                y=0.5,
+                status="open",
+            )
+        ).structuredContent
+        assert rejected["annotation"]["status"] == "open"
+        assert "[打回: 配色仍偏暗]" in rejected["annotation"]["note"]
 
         del_res = (
             await mcp_server.delete_annotation_tool(deck_key=pub2["deckKey"], annotation_id=ann_id)

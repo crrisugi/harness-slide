@@ -225,6 +225,31 @@ def _compact_shapes_for_slide(slide: SlideSnapshot | None, max_shapes: int = 80)
     return [s.to_hit_dict() for s in ordered[:max_shapes]]
 
 
+def _diff_slot_id(idx: int, alignment: SlideAlignment) -> str:
+    if alignment.after_index is not None:
+        return f"P{alignment.after_index:02d}"
+    if alignment.before_index is not None:
+        return f"DEL{alignment.before_index:02d}"
+    return f"S{idx:02d}"
+
+
+def build_slide_shapes_map(
+    *,
+    mode: str,
+    deck: DeckSnapshot | None = None,
+    report: DiffReport | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Build per-slide compact OOXML hit-test shapes keyed by workbench slot id."""
+    if mode == "preview" and deck is not None:
+        return {f"P{s.index:02d}": _compact_shapes_for_slide(s) for s in deck.slides}
+    if report is not None:
+        return {
+            _diff_slot_id(idx, a): _compact_shapes_for_slide(a.after_slide or a.before_slide)
+            for idx, a in enumerate(report.alignments, start=1)
+        }
+    return {}
+
+
 def build_mcp_workbench_payload(
     *,
     deck_key: str,
@@ -260,8 +285,6 @@ def build_mcp_workbench_payload(
     slides_payload: list[dict[str, Any]] = []
     if mode == "preview" and deck is not None:
         for s in deck.slides:
-            png = after_pngs.get(s.index)
-            has_img = bool(png and png.exists())
             slides_payload.append(
                 {
                     "id": f"P{s.index:02d}",
@@ -274,18 +297,8 @@ def build_mcp_workbench_payload(
                     "hidden": s.hidden,
                     "title": s.title,
                     "section": s.section,
-                    "kicker": s.kicker,
-                    "charDelta": 0,
                     "diffRatioPct": 0.0,
-                    "diffBboxes": [],
                     "changeCategories": [],
-                    "shapeChanges": [],
-                    "shapes": _compact_shapes_for_slide(s),
-                    "sourceMapping": s.source_mapping.to_dict() if s.source_mapping else None,
-                    "hasBeforeImg": has_img,
-                    "hasAfterImg": has_img,
-                    "hasPrevImg": False,
-                    "textDiffs": [],
                 }
             )
         summary = {
@@ -298,16 +311,8 @@ def build_mcp_workbench_payload(
         }
     elif report is not None:
         for idx, a in enumerate(report.alignments, start=1):
-            b_png = before_pngs.get(a.before_index) if a.before_index else None
-            a_png = after_pngs.get(a.after_index) if a.after_index else None
             ov = prev_overlay.get(a.after_index) if (prev_overlay and a.after_index) else None
-            p_png = ov.get("prev_png") if ov else None
-
-            slot_id = (
-                f"P{a.after_index:02d}"
-                if a.after_index is not None
-                else (f"DEL{a.before_index:02d}" if a.before_index is not None else f"S{idx:02d}")
-            )
+            slot_id = _diff_slot_id(idx, a)
             primary_slide = a.after_slide or a.before_slide
             slides_payload.append(
                 {
@@ -321,27 +326,12 @@ def build_mcp_workbench_payload(
                     "hidden": bool(primary_slide.hidden) if primary_slide else False,
                     "title": a.title,
                     "section": a.section,
-                    "kicker": a.kicker,
-                    "charDelta": a.char_delta,
                     "diffRatioPct": round(a.pixel_diff.diff_ratio_pct, 4) if a.pixel_diff else None,
-                    "diffBboxes": [b.to_dict() for b in a.pixel_diff.bboxes] if a.pixel_diff else [],
                     "changeCategories": list(a.change_categories),
-                    "shapeChanges": [sc.to_dict() for sc in a.shape_changes[:20]],
-                    "shapes": _compact_shapes_for_slide(primary_slide),
-                    "sourceMapping": (
-                        a.after_slide.source_mapping.to_dict()
-                        if a.after_slide and a.after_slide.source_mapping
-                        else None
-                    ),
-                    "hasBeforeImg": bool(b_png and b_png.exists()),
-                    "hasAfterImg": bool(a_png and a_png.exists()),
-                    "hasPrevImg": bool(p_png and Path(p_png).exists()),
                     "prevIndex": ov.get("prev_index") if ov else None,
                     "prevChanged": bool(ov.get("prev_changed", False)) if ov else False,
                     "prevDiffRatioPct": ov.get("prev_diff_ratio_pct") if ov else None,
-                    "prevDiffBboxes": ov.get("prev_diff_bboxes", []) if ov else [],
                     "prevChangeCategories": ov.get("prev_change_categories", []) if ov else [],
-                    "textDiffs": [td.to_dict() for td in a.text_diffs[:16] if td.status != "equal"],
                 }
             )
         summary = report.summary
@@ -374,12 +364,14 @@ def build_mcp_workbench_payload(
         "slides": slides_payload,
     }
 
-    # Enforce strict < 1 MiB trajectory storage cap by trimming optional verbose diffs if ever needed
+    # Enforce strict < 1 MiB trajectory storage cap by trimming optional verbose fields if ever needed
     encoded_len = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
     if encoded_len > MAX_MCP_TOOL_RESULT_BYTES:
+        payload["lintIssues"] = payload["lintIssues"][:30]
         for s_item in payload["slides"]:
-            s_item["shapeChanges"] = s_item["shapeChanges"][:5]
-            s_item["textDiffs"] = s_item["textDiffs"][:5]
-            s_item["shapes"] = s_item["shapes"][:40]
+            if isinstance(s_item.get("title"), str) and len(s_item["title"]) > 80:
+                s_item["title"] = s_item["title"][:80]
+            if isinstance(s_item.get("section"), str) and len(s_item["section"]) > 40:
+                s_item["section"] = s_item["section"][:40]
 
     return payload

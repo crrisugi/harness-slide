@@ -456,6 +456,14 @@ def test_missing_font_linkage_mode2_external_edits_and_csv_pids(tmp_path: Path, 
 
     asyncio.run(_run_mode2())
 
+    # 2b. Replacing missing font on disk refreshes missing_fonts on next sync_deck()
+    _make_deck(deck, slide_titles=("Font Fixed Slide",), font_name="Arial")
+    refreshed = sync_deck(deck, state_dir=sdir, publish=False)
+    assert custom_font not in refreshed.missing_fonts
+    updated_manifest = json.loads((sdir / "manifest.json").read_text(encoding="utf-8"))
+    assert custom_font not in updated_manifest["missing_fonts"]
+    assert updated_manifest["missing_fonts_hash"] == refreshed.after_deck.file_hash
+
     # 3. _list_process_pids parses English CSV (with quoted comma memory), English INFO:, and Chinese 信息:
     monkeypatch.setattr(powerpoint_com.sys, "platform", "win32")
     sample_stdout = "\n".join(

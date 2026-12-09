@@ -10,7 +10,7 @@
 `harness-slide` is intentionally **decoupled from slide generation**. Whether a presentation was edited manually in PowerPoint/WPS or built by `python-pptx`, `pptxgenjs`, Anthropic's `pptx` skill, or any generator, `harness-slide` acts as the independent verification and visual review layer:
 
 - **For Agents & CI (Silent Machine Signals)**: Structured `diff_report.json` with Pillow C-accelerated `diffBboxes`, OOXML-anchored semantic `change_categories` (`moved`, `resized`, `text_edited`, `style_changed`, `added`, `removed`), reading-order block/table/notes diffs, deterministic static layout lints, AST build-script mapping, pre-edit external-edit guards, and zero-drift exit codes (`exit code 2`).
-- **For Humans (Native MCP App `aux_pane`)**: Distraction-free, zero-CDN `SEP-1865` side-pane workbench (`ui://harness-slide/workbench.html`) with on-demand **Lossless WebP** streaming, client-side **WebGL2 / Canvas2D real-time diff heatmaps**, 4 explicit comparison modes (`并排 | 闪切 | 卷帘(⇄/⇅) | 差异高亮`), **OOXML shape smart-snap + drag/resize annotations** persisted to `annotations.json`, `updateModelContext` context pills, and one-click `sendMessage` feedback submission.
+- **For Humans (Native MCP App `aux_pane`)**: Distraction-free, zero-CDN `SEP-1865` side-pane workbench (`ui://harness-slide/workbench.html`) with on-demand **Lossless WebP** streaming, client-side **WebGL2 / Canvas2D real-time diff heatmaps**, 4 explicit comparison modes (`Stack | Flash | Curtain (⇄/⇅) | Diff Heatmap`), per-slide layout lint badges, **OOXML shape smart-snap + drag/resize annotations** persisted to `annotations.json` (with 3-state `open` / `addressed` / `resolved` review and optional rejection reasons), `updateModelContext` context pills, and one-click `sendMessage` feedback submission.
 
 ---
 
@@ -47,7 +47,7 @@ cd ui && npm install && npm run build
 ```
 
 ### Rendering Backends
-- **Windows (Recommended)**: Automatically uses native Microsoft PowerPoint COM (`PowerPoint.Application`) or WPS Presentation (`kwpp.Application`) via a lazy dedicated STA worker with **temp-copy zero file locking**, **idle auto-sleep (10 min default)**, **3-lock safe quit** (PID + `Presentations.Count == 0` + `ProtectedViewWindows.Count == 0`), and a **timeout circuit breaker**.
+- **Windows (Recommended)**: Automatically uses native Microsoft PowerPoint COM (`PowerPoint.Application`) or WPS Presentation (`kwpp.Application`) via a lazy dedicated STA worker with **temp-copy zero file locking**, **idle auto-sleep (10 min default)**, **4-lock safe quit** (PID + `Presentations.Count == 0` + `ProtectedViewWindows.Count == 0` + `Visible == 0`), and a **timeout circuit breaker**.
 - **macOS / Linux (Cross-platform fallback)**: Automatically uses stateless per-invocation headless LibreOffice (`soffice` with isolated temp user profile and temp `.pptx` copy) + `pypdfium2` on-demand rasterization.
 - *Note*: If neither Office/WPS nor LibreOffice is installed, `doctor` / renderers fail explicitly with setup instructions (no approximate draft renderer fallback).
 
@@ -75,6 +75,25 @@ uv run harness-slide diff ./scratch_demo/v1.pptx ./scratch_demo/v2.pptx \
 
 ---
 
+## Iterative Dual-Baseline Workflow (`freeze` + `sync` + MCP App)
+
+```bash
+# Step 1: Freeze initial baseline before editing (defaults to system temp dir, keeping workspace clean)
+harness-slide freeze deck.pptx --state-dir /tmp/hs_state
+
+# Step 2a: Silently check open annotations & external disk edits before editing (exit code 2 on external edits)
+harness-slide sync deck.pptx --state-dir /tmp/hs_state --check-external-edits --json
+
+# Step 2b: Silent Agent self-check loop (machine JSON only, never spams the side pane)
+harness-slide sync deck.pptx --state-dir /tmp/hs_state \
+  --slides 7,8 --expect-only 7,8 --lint --json
+
+# Step 3: After convergence, call MCP tool `open_workbench(pptx_path=..., publish=True)` (or advance prev_published via CLI)
+# The sole `aux_pane` updates in-place with `vs Baseline` / `vs Prev Round` switching & 3-state annotation acceptance
+```
+
+---
+
 ## CLI & MCP Tool Reference
 
 ### CLI (Agent Silent Self-Check & CI)
@@ -98,14 +117,17 @@ uv run harness-slide diff ./scratch_demo/v1.pptx ./scratch_demo/v2.pptx \
 | `check_pre_edit_status` | Model only | Silent pre-edit check for `open` / `addressed` annotations and external disk edits |
 | `resolve_review_annotations` | Model only | Mark AI-handled annotations as `addressed` (or reopen to `open`); human owns final `resolved` sign-off |
 | `list_available_decks` / `load_deck` | App only (`visibility: ["app"]`) | Single-file workspace/recent `.pptx` switcher inside the side pane |
-| `get_slide_image` | App only (`visibility: ["app"]`) | On-demand Lossless WebP (detail) or compact WebP (thumb) fetch |
+| `get_slide_image` / `get_slide_shapes` | App only (`visibility: ["app"]`) | On-demand Lossless/thumb WebP fetch and per-slide OOXML shape hit-test geometry (zero model context cost) |
 | `save_annotation` / `delete_annotation` / `resolve_annotations` | App only (`visibility: ["app"]`) | Atomic 3-state (`open` / `addressed` / `resolved`) persistence in `<state_dir>/annotations.json` |
 
 ---
 
-## Agent Skill Integration
+## Agent Skill & Documentation
 
-The companion Agent SOP lives in [`skills/harness-slide/SKILL.md`](skills/harness-slide/SKILL.md), enforcing workspace cleanliness, silent self-check isolation, pre-edit open-annotation confirmation, and external-edit interception. Compatible with `aglink` and `npx skills add`.
+- **Agent SOP (End-User Workflow)**: [`skills/harness-slide/SKILL.md`](skills/harness-slide/SKILL.md) — enforces workspace cleanliness, silent self-check isolation, pre-edit open-annotation confirmation, and external-edit interception (compatible with `aglink` and `npx skills add`).
+- **Developer Agent Boundaries**: [`AGENTS.md`](AGENTS.md) — repository boundaries, architecture invariants, and verification commands.
+- **Architecture & MVP Blueprint**: [`docs/01_架构与MVP设计蓝图.md`](docs/01_架构与MVP设计蓝图.md)
+- **Archived Historical References**: [`docs/archive/02_历史原型使用复盘与问题排查.md`](docs/archive/02_历史原型使用复盘与问题排查.md), [`docs/archive/03_前沿技术调研与候选演进路线.md`](docs/archive/03_前沿技术调研与候选演进路线.md)
 
 ## Running Tests
 

@@ -8,8 +8,11 @@ import { createHeatmapRenderer, type HeatmapRenderer } from "./heatmap";
 import type {
   AnnotationItem,
   AvailableDecksResponse,
+  ChangeCategory,
   CompareMode,
   DeckCandidate,
+  LintIssueItem,
+  ShapeHit,
   SlideItem,
   WorkbenchPayload,
 } from "./types";
@@ -37,11 +40,16 @@ let pickerOpen = false;
 let selectedAnnId: string | null = null;
 let draftAnn: DraftAnnotationPayload | null = null;
 let editingAnnId: string | null = null;
+let editorMode: "create" | "edit" | "reject" = "create";
+let rejectBaseNote = "";
 let heatmapTolerance = 6;
 let heatmapOpacity = 0.8;
 
 const imageCache = new Map<string, ImageCacheEntry>();
 const pendingImageLoads = new Map<string, Promise<ImageCacheEntry | null>>();
+const shapesCache = new Map<string, ShapeHit[]>();
+const pendingShapesLoads = new Map<string, Promise<ShapeHit[]>>();
+let currentDetailShapes: ShapeHit[] = [];
 let activeFetchCount = 0;
 const fetchQueue: Array<() => void> = [];
 const MAX_CONCURRENT_FETCHES = 6;
@@ -110,6 +118,7 @@ const elNextSlide = document.getElementById("btn-next-slide") as HTMLButtonEleme
 const elDetailTitle = document.getElementById("detail-title")!;
 const elDetailBadge = document.getElementById("detail-badge")!;
 const elDetailCats = document.getElementById("detail-cats")!;
+const elDetailLint = document.getElementById("detail-lint")!;
 const elAnnotateBtn = document.getElementById("btn-annotate-mode")!;
 const elSlideAnnCount = document.getElementById("slide-ann-count")!;
 const elCmpSwitch = document.getElementById("cmp-switch")!;
@@ -207,6 +216,40 @@ async function fetchSlideImage(
   return promise;
 }
 
+async function fetchSlideShapes(slide: SlideItem): Promise<ShapeHit[]> {
+  if (Array.isArray(slide.shapes)) return slide.shapes;
+  if (!payload || !payload.deckKey) return [];
+  const cacheKey = `${payload.deckKey}:${slide.id}`;
+  const hit = shapesCache.get(cacheKey);
+  if (hit) return hit;
+
+  const inflight = pendingShapesLoads.get(cacheKey);
+  if (inflight) return inflight;
+
+  const promise = runInFetchPool(async () => {
+    try {
+      const res = await app.callServerTool({
+        name: "get_slide_shapes",
+        arguments: {
+          deck_key: payload!.deckKey,
+          slide_id: slide.id,
+        },
+      });
+      const sc = (res.structuredContent ?? {}) as { shapes?: unknown };
+      const shapes = Array.isArray(sc.shapes) ? (sc.shapes as ShapeHit[]) : [];
+      shapesCache.set(cacheKey, shapes);
+      return shapes;
+    } catch {
+      return [];
+    } finally {
+      pendingShapesLoads.delete(cacheKey);
+    }
+  });
+
+  pendingShapesLoads.set(cacheKey, promise);
+  return promise;
+}
+
 function getSlideBeforeIndex(s: SlideItem): number | null {
   if (baselineMode === "prev" && payload?.hasPrevBaseline) {
     return s.prevIndex ?? null;
@@ -230,6 +273,24 @@ function getSlideDiffPct(s: SlideItem): number | null {
     return s.prevDiffRatioPct ?? null;
   }
   return s.diffRatioPct;
+}
+
+function getSlideChangeCategories(s: SlideItem): ChangeCategory[] {
+  if (baselineMode === "prev" && payload?.hasPrevBaseline) {
+    return s.prevChangeCategories ?? [];
+  }
+  return s.changeCategories;
+}
+
+function getLintIssuesForSlide(s: SlideItem): LintIssueItem[] {
+  if (!payload || s.afterIndex === null) return [];
+  return payload.lintIssues.filter((i) => i.slide_index === s.afterIndex);
+}
+
+function formatLintTooltip(issues: LintIssueItem[]): string {
+  return issues
+    .map((i) => `[${i.severity.toUpperCase()}] ${i.rule}${i.shape_name ? ` (${i.shape_name})` : ""}: ${i.message}`)
+    .join("\n");
 }
 
 function getActiveSlides(): SlideItem[] {
@@ -533,11 +594,28 @@ function buildSlideCard(s: SlideItem): HTMLElement {
   const titleEl = document.createElement("span");
   titleEl.className = "card-title";
   titleEl.textContent = s.title;
+
+  const footMeta = document.createElement("span");
+  footMeta.className = "card-foot-meta";
+
+  const slideLints = getLintIssuesForSlide(s);
+  if (slideLints.length > 0) {
+    const lintBadge = document.createElement("span");
+    const hasErr = slideLints.some((i) => i.severity === "error");
+    lintBadge.className = `lint-badge ${hasErr ? "is-error" : "is-warn"}`;
+    lintBadge.textContent = `⚠ ${slideLints.length}`;
+    lintBadge.title = formatLintTooltip(slideLints);
+    footMeta.appendChild(lintBadge);
+  }
+
+  const cats = getSlideChangeCategories(s);
   const subEl = document.createElement("span");
   subEl.className = "card-sub";
-  subEl.textContent = s.changeCategories.length ? s.changeCategories.join("/") : (s.section || "");
+  subEl.textContent = cats.length ? cats.join("/") : (s.section || "");
+  footMeta.appendChild(subEl);
+
   foot.appendChild(titleEl);
-  foot.appendChild(subEl);
+  foot.appendChild(footMeta);
 
   card.appendChild(wrap);
   card.appendChild(foot);
@@ -630,7 +708,7 @@ function openLightbox(title: string, uri: string): void {
   elLightbox.classList.add("open");
 }
 
-function attachSvgOverlay(frame: HTMLElement, slide: SlideItem): void {
+function attachSvgOverlay(frame: HTMLElement, slide: SlideItem, shapes: ShapeHit[]): void {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 1000 1000");
   svg.setAttribute("preserveAspectRatio", "none");
@@ -645,11 +723,15 @@ function attachSvgOverlay(frame: HTMLElement, slide: SlideItem): void {
     onCreateDraft: (draft) => {
       draftAnn = draft;
       editingAnnId = null;
+      editorMode = "create";
+      rejectBaseNote = "";
       const shapeTag = draft.shape_name
         ? `${draft.shape_name}${draft.shape_id !== null ? ` (#${draft.shape_id})` : ""}`
         : `自由坐标 (${Math.round(draft.x * 100)}%, ${Math.round(draft.y * 100)}%)`;
       elAnnDraftTarget.textContent = shapeTag;
       elAnnInput.value = "";
+      elAnnInput.placeholder = "输入修改意见，回车保存到 annotations.json…";
+      elAnnSave.textContent = "保存";
       elAnnTray.classList.remove("hidden");
       elAnnEditor.classList.remove("hidden");
       elAnnInput.focus();
@@ -692,11 +774,21 @@ function attachSvgOverlay(frame: HTMLElement, slide: SlideItem): void {
   });
 
   activeSvgLayer.setState({
-    shapes: slide.shapes || [],
+    shapes,
     annotations: getAnnotationsForSlide(slide),
     selectedId: selectedAnnId,
     annotating,
   });
+}
+
+function resetAnnEditor(): void {
+  draftAnn = null;
+  editingAnnId = null;
+  editorMode = "create";
+  rejectBaseNote = "";
+  elAnnSave.textContent = "保存";
+  elAnnInput.placeholder = "输入修改意见，回车保存到 annotations.json…";
+  elAnnEditor.classList.add("hidden");
 }
 
 function renderAnnotationTray(slide: SlideItem): void {
@@ -774,6 +866,8 @@ function renderAnnotationTray(slide: SlideItem): void {
     editBtn.textContent = "改";
     editBtn.addEventListener("click", () => {
       editingAnnId = a.id;
+      editorMode = "edit";
+      rejectBaseNote = "";
       draftAnn = {
         kind: a.kind,
         x: a.x,
@@ -786,6 +880,9 @@ function renderAnnotationTray(slide: SlideItem): void {
       };
       elAnnDraftTarget.textContent = a.shape_name || `P${String(a.slide_index).padStart(2, "0")}`;
       elAnnInput.value = a.note;
+      elAnnInput.placeholder = "输入修改意见，回车保存到 annotations.json…";
+      elAnnSave.textContent = "保存";
+      elAnnTray.classList.remove("hidden");
       elAnnEditor.classList.remove("hidden");
       elAnnInput.focus();
     });
@@ -809,7 +906,28 @@ function renderAnnotationTray(slide: SlideItem): void {
       rejectBtn.type = "button";
       rejectBtn.className = "icon-btn";
       rejectBtn.textContent = "↺ 打回";
-      rejectBtn.addEventListener("click", () => setStatus("open"));
+      rejectBtn.addEventListener("click", () => {
+        editingAnnId = a.id;
+        editorMode = "reject";
+        rejectBaseNote = a.note;
+        draftAnn = {
+          kind: a.kind,
+          x: a.x,
+          y: a.y,
+          w: a.w,
+          h: a.h,
+          shape_id: a.shape_id,
+          shape_name: a.shape_name,
+          text_preview: a.text_preview,
+        };
+        elAnnDraftTarget.textContent = `打回 · ${a.shape_name || `P${String(a.slide_index).padStart(2, "0")}`}`;
+        elAnnInput.value = "";
+        elAnnInput.placeholder = "可选：补充打回原因（直接回车保留原批注并打回）…";
+        elAnnSave.textContent = "确认打回";
+        elAnnTray.classList.remove("hidden");
+        elAnnEditor.classList.remove("hidden");
+        elAnnInput.focus();
+      });
 
       actions.appendChild(acceptBtn);
       actions.appendChild(rejectBtn);
@@ -860,20 +978,22 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
   const bIdx = getSlideBeforeIndex(slide);
   const aIdx = slide.afterIndex;
 
-  const [bRes, aRes] = await Promise.all([
+  const [bRes, aRes, slideShapes] = await Promise.all([
     bIdx !== null && (!isPreviewOnly || slide.status === "removed")
       ? fetchSlideImage(bIdx, bVer, "lossless")
       : Promise.resolve(null),
     aIdx !== null ? fetchSlideImage(aIdx, "after", "lossless") : Promise.resolve(null),
+    fetchSlideShapes(slide),
   ]);
 
   if (seq !== renderSeq || viewMode !== "detail") return;
 
+  currentDetailShapes = slideShapes;
   disposeActiveHeatmap();
   elStageCard.innerHTML = "";
   activeSvgLayer = null;
 
-  // Prefetch next/prev slides in lossless quality quietly
+  // Prefetch next/prev slides in lossless quality & shapes quietly
   const list = getDetailNavigationList();
   const pos = list.findIndex((x) => x.id === slide.id);
   if (pos >= 0) {
@@ -885,6 +1005,7 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
         const nbBefore = getSlideBeforeIndex(nb);
         if (nbBefore !== null) void fetchSlideImage(nbBefore, bVer, "lossless");
       }
+      void fetchSlideShapes(nb);
     }
   }
 
@@ -917,7 +1038,7 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
       actions.appendChild(zoomBtn);
       fAfter.appendChild(actions);
 
-      attachSvgOverlay(fAfter, slide);
+      attachSvgOverlay(fAfter, slide, slideShapes);
       stack.appendChild(fAfter);
     }
 
@@ -943,7 +1064,7 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
       actions.appendChild(zoomBtn);
       fBefore.appendChild(actions);
 
-      if (!afterUri) attachSvgOverlay(fBefore, slide);
+      if (!afterUri) attachSvgOverlay(fBefore, slide, slideShapes);
       stack.appendChild(fBefore);
     }
 
@@ -986,7 +1107,7 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
       void renderDetailStage(slide);
     });
 
-    attachSvgOverlay(frame, slide);
+    attachSvgOverlay(frame, slide, slideShapes);
     elStageCard.appendChild(frame);
   } else if (compareMode === "slider") {
     const frame = document.createElement("div");
@@ -1071,7 +1192,7 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
     actions.appendChild(axisBtn);
     frame.appendChild(actions);
 
-    attachSvgOverlay(frame, slide);
+    attachSvgOverlay(frame, slide, slideShapes);
     elStageCard.appendChild(frame);
   } else if (compareMode === "heatmap") {
     const frame = document.createElement("div");
@@ -1094,7 +1215,7 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
     actions.appendChild(zoomBtn);
     frame.appendChild(actions);
 
-    attachSvgOverlay(frame, slide);
+    attachSvgOverlay(frame, slide, slideShapes);
     elStageCard.appendChild(frame);
     renderAnnotationTray(slide);
 
@@ -1137,11 +1258,24 @@ function renderDetailView(): void {
   elDetailBadge.textContent =
     diffPct !== null ? `${slide.status} · ${diffPct.toFixed(2)}%` : slide.status;
 
-  if (slide.changeCategories.length > 0) {
-    elDetailCats.textContent = slide.changeCategories.join(" · ");
+  const cats = getSlideChangeCategories(slide);
+  if (cats.length > 0) {
+    elDetailCats.textContent = cats.join(" · ");
     elDetailCats.classList.remove("hidden");
   } else {
     elDetailCats.classList.add("hidden");
+  }
+
+  const slideLints = getLintIssuesForSlide(slide);
+  if (slideLints.length > 0) {
+    const hasErr = slideLints.some((i) => i.severity === "error");
+    elDetailLint.textContent = `⚠ ${slideLints.length} 告警`;
+    elDetailLint.title = formatLintTooltip(slideLints);
+    elDetailLint.classList.toggle("is-error", hasErr);
+    elDetailLint.classList.toggle("is-warn", !hasErr);
+    elDetailLint.classList.remove("hidden");
+  } else {
+    elDetailLint.classList.add("hidden");
   }
 
   elAnnotateBtn.classList.toggle("pin-active", annotating);
@@ -1168,8 +1302,15 @@ function render(): void {
 
 async function saveDraftOrEdit(): Promise<void> {
   if (!payload || !draftAnn) return;
-  const note = elAnnInput.value.trim();
-  if (!note) return;
+  const rawInput = elAnnInput.value.trim();
+  let note: string;
+  if (editorMode === "reject") {
+    note = rawInput ? `${rejectBaseNote} [打回: ${rawInput}]` : rejectBaseNote;
+    if (!note) return;
+  } else {
+    if (!rawInput) return;
+    note = rawInput;
+  }
   const list = getDetailNavigationList();
   const slide = list.find((s) => s.id === selectedSlideId) || list[0];
   if (!slide) return;
@@ -1197,9 +1338,7 @@ async function saveDraftOrEdit(): Promise<void> {
   if (sc.annotations && payload) {
     payload.annotations = sc.annotations;
   }
-  draftAnn = null;
-  editingAnnId = null;
-  elAnnEditor.classList.add("hidden");
+  resetAnnEditor();
   updateTopbarControls();
   await syncModelContextPills();
   renderDetailStage(slide);
@@ -1209,7 +1348,11 @@ async function saveDraftOrEdit(): Promise<void> {
 elViewSwitch.addEventListener("click", (ev) => {
   const btn = (ev.target as Element).closest("button[data-view]");
   if (!btn) return;
-  viewMode = btn.getAttribute("data-view") as "grid" | "detail";
+  const nextView = btn.getAttribute("data-view") as "grid" | "detail";
+  if (nextView !== viewMode) {
+    resetAnnEditor();
+  }
+  viewMode = nextView;
   if (viewMode === "detail" && !selectedSlideId) {
     const active = getActiveSlides();
     selectedSlideId = active[0]?.id ?? null;
@@ -1297,11 +1440,15 @@ function applyIncomingPayload(incoming: WorkbenchPayload): void {
   disposeActiveHeatmap();
   imageCache.clear();
   pendingImageLoads.clear();
+  shapesCache.clear();
+  pendingShapesLoads.clear();
+  currentDetailShapes = [];
 
   const prevDeckKey = payload?.deckKey;
   payload = incoming;
 
   if (incoming.mode === "empty") {
+    resetAnnEditor();
     pickerOpen = true;
     viewMode = "grid";
     selectedSlideId = null;
@@ -1310,9 +1457,11 @@ function applyIncomingPayload(incoming: WorkbenchPayload): void {
     pickerOpen = false;
     if (prevDeckKey && prevDeckKey === incoming.deckKey) {
       if (selectedSlideId && !incoming.slides.some((s) => s.id === selectedSlideId)) {
+        resetAnnEditor();
         selectedSlideId = incoming.slides[0]?.id ?? null;
       }
     } else {
+      resetAnnEditor();
       viewMode = "grid";
       selectedSlideId = incoming.slides[0]?.id ?? null;
     }
@@ -1385,6 +1534,7 @@ elDeckPathInput.addEventListener("keydown", (ev) => {
 });
 
 elBackGrid.addEventListener("click", () => {
+  resetAnnEditor();
   viewMode = "grid";
   render();
 });
@@ -1393,6 +1543,7 @@ elPrevSlide.addEventListener("click", () => {
   const list = getDetailNavigationList();
   const idx = list.findIndex((s) => s.id === selectedSlideId);
   if (idx > 0) {
+    resetAnnEditor();
     selectedSlideId = list[idx - 1].id;
     renderDetailView();
   }
@@ -1402,6 +1553,7 @@ elNextSlide.addEventListener("click", () => {
   const list = getDetailNavigationList();
   const idx = list.findIndex((s) => s.id === selectedSlideId);
   if (idx >= 0 && idx < list.length - 1) {
+    resetAnnEditor();
     selectedSlideId = list[idx + 1].id;
     renderDetailView();
   }
@@ -1414,7 +1566,7 @@ elAnnotateBtn.addEventListener("click", () => {
   const slide = list.find((s) => s.id === selectedSlideId);
   if (slide && activeSvgLayer) {
     activeSvgLayer.setState({
-      shapes: slide.shapes || [],
+      shapes: currentDetailShapes,
       annotations: getAnnotationsForSlide(slide),
       selectedId: selectedAnnId,
       annotating,
@@ -1448,9 +1600,7 @@ elAnnSave.addEventListener("click", () => {
 });
 
 elAnnCancel.addEventListener("click", () => {
-  draftAnn = null;
-  editingAnnId = null;
-  elAnnEditor.classList.add("hidden");
+  resetAnnEditor();
 });
 
 elAnnInput.addEventListener("keydown", (ev) => {
@@ -1458,9 +1608,7 @@ elAnnInput.addEventListener("keydown", (ev) => {
     ev.preventDefault();
     void saveDraftOrEdit();
   } else if (ev.key === "Escape") {
-    draftAnn = null;
-    editingAnnId = null;
-    elAnnEditor.classList.add("hidden");
+    resetAnnEditor();
   }
 });
 
