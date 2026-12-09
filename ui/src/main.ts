@@ -1,16 +1,17 @@
 import {
   App,
   applyDocumentTheme,
-  applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 import { AnnotationSvgLayer, type DraftAnnotationPayload } from "./annotations";
 import { createHeatmapRenderer, type HeatmapRenderer } from "./heatmap";
+import { getLang, initLang, setLang, t } from "./i18n";
+import { iconSvg } from "./icons";
 import type {
   AnnotationItem,
   AvailableDecksResponse,
-  ChangeCategory,
   CompareMode,
   DeckCandidate,
+  FitMode,
   ShapeHit,
   SlideItem,
   WorkbenchPayload,
@@ -27,7 +28,8 @@ const app = new App({ name: "harness-slide", version: "0.2.0" });
 let payload: WorkbenchPayload | null = null;
 let viewMode: "grid" | "detail" = "grid";
 let selectedSlideId: string | null = null;
-let compareMode: CompareMode = "stack";
+let compareMode: CompareMode = "flash";
+let fitMode: FitMode = "fit-width";
 let baselineMode: "baseline" | "prev" = "baseline";
 let curtainAxis: "x" | "y" = "x";
 let curtainPct = 50;
@@ -35,6 +37,7 @@ let flashShowBefore = false;
 let onlyChanged = false;
 let gridCols = 2;
 let annotating = false;
+let filmCollapsed = false;
 let pickerOpen = false;
 let selectedAnnId: string | null = null;
 let draftAnn: DraftAnnotationPayload | null = null;
@@ -83,19 +86,31 @@ function scheduleHeatmapRedraw(): void {
 }
 
 // DOM refs
-const elViewSwitch = document.getElementById("view-switch")!;
+const elTopbarGridLeft = document.getElementById("topbar-grid-left")!;
+const elTopbarDetailLeft = document.getElementById("topbar-detail-left")!;
 const elDeckSwitcher = document.getElementById("btn-deck-switcher")!;
 const elDeckMeta = document.getElementById("deck-meta")!;
-const elOnlyChanged = document.getElementById("btn-only-changed")!;
-const elChangedCount = document.getElementById("changed-count")!;
-const elBaselineSwitch = document.getElementById("baseline-switch")!;
 const elColSwitch = document.getElementById("col-switch")!;
+const elOnlyChanged = document.getElementById("btn-only-changed")!;
+const elOnlyChangedLabel = document.getElementById("only-changed-label")!;
+const elChangedCount = document.getElementById("changed-count")!;
+
+const elBackGrid = document.getElementById("btn-back-grid")!;
+const elBackLabel = document.getElementById("back-label")!;
+const elDetailNum = document.getElementById("detail-num")!;
+const elDetailTitle = document.getElementById("detail-title")!;
+const elDetailBadge = document.getElementById("detail-badge")!;
+
+const elAnnotateBtn = document.getElementById("btn-annotate-mode")!;
+const elAnnotateLabel = document.getElementById("annotate-label")!;
+const elSlideAnnCount = document.getElementById("slide-ann-count")!;
 const elAcceptAddressed = document.getElementById("btn-accept-addressed")!;
+const elAcceptAllLabel = document.getElementById("accept-all-label")!;
 const elAddressedNotesCount = document.getElementById("addressed-notes-count")!;
 const elSubmitNotes = document.getElementById("btn-submit-notes")!;
+const elSubmitLabel = document.getElementById("submit-label")!;
 const elOpenNotesCount = document.getElementById("open-notes-count")!;
-const elExtWarn = document.getElementById("external-warn")!;
-const elFontWarn = document.getElementById("font-warn")!;
+const elLangToggle = document.getElementById("btn-lang-toggle")!;
 
 const elDeckPicker = document.getElementById("deck-picker")!;
 const elDeckPathInput = document.getElementById("deck-path-input") as HTMLInputElement;
@@ -103,8 +118,13 @@ const elLoadPathBtn = document.getElementById("btn-load-path")!;
 const elRefreshDecksBtn = document.getElementById("btn-refresh-decks")!;
 const elClosePickerBtn = document.getElementById("btn-close-picker")!;
 const elDeckPickerMsg = document.getElementById("deck-picker-msg")!;
+const elWorkspaceHeading = document.getElementById("workspace-heading")!;
+const elRecentHeading = document.getElementById("recent-heading")!;
 const elWorkspaceDeckList = document.getElementById("workspace-deck-list")!;
 const elRecentDeckList = document.getElementById("recent-deck-list")!;
+
+const elExtWarn = document.getElementById("external-warn")!;
+const elFontWarn = document.getElementById("font-warn")!;
 
 const elGridView = document.getElementById("grid-view")!;
 const elEmptyState = document.getElementById("empty-state")!;
@@ -114,30 +134,38 @@ const elRemovedSummary = document.getElementById("removed-summary")!;
 const elRemovedGrid = document.getElementById("removed-grid")!;
 
 const elDetailView = document.getElementById("detail-view")!;
-const elBackGrid = document.getElementById("btn-back-grid")!;
-const elPrevSlide = document.getElementById("btn-prev-slide") as HTMLButtonElement;
-const elNextSlide = document.getElementById("btn-next-slide") as HTMLButtonElement;
-const elDetailTitle = document.getElementById("detail-title")!;
-const elDetailBadge = document.getElementById("detail-badge")!;
-const elDetailCats = document.getElementById("detail-cats")!;
-const elAnnotateBtn = document.getElementById("btn-annotate-mode")!;
-const elSlideAnnCount = document.getElementById("slide-ann-count")!;
+const elDetailSubbar = document.getElementById("detail-subbar")!;
 const elCmpSwitch = document.getElementById("cmp-switch")!;
+const elBaselineSwitch = document.getElementById("baseline-switch")!;
+const elFitModeBtn = document.getElementById("btn-fit-mode")!;
+const elFitModeLabel = document.getElementById("fit-mode-label")!;
+const elDetailZoomBtn = document.getElementById("btn-detail-zoom")!;
+
 const elHmControls = document.getElementById("heatmap-controls")!;
+const elHmTolLabel = document.getElementById("hm-tol-label")!;
 const elHmTol = document.getElementById("hm-tol") as HTMLInputElement;
 const elHmTolVal = document.getElementById("hm-tol-val")!;
+const elHmAlphaLabel = document.getElementById("hm-alpha-label")!;
 const elHmAlpha = document.getElementById("hm-alpha") as HTMLInputElement;
 const elHmAlphaVal = document.getElementById("hm-alpha-val")!;
 const elHmEngine = document.getElementById("hm-engine")!;
-const elStageCard = document.getElementById("stage-card")!;
 
+const elStageCard = document.getElementById("stage-card")!;
 const elAnnTray = document.getElementById("ann-tray")!;
+const elAnnHeadLabel = document.getElementById("ann-head-label")!;
+const elAnnHeadCount = document.getElementById("ann-head-count")!;
 const elAnnEditor = document.getElementById("ann-editor")!;
 const elAnnDraftTarget = document.getElementById("ann-draft-target")!;
 const elAnnInput = document.getElementById("ann-input") as HTMLInputElement;
 const elAnnSave = document.getElementById("ann-save-btn")!;
 const elAnnCancel = document.getElementById("ann-cancel-btn")!;
+const elAnnEmptyHint = document.getElementById("ann-empty-hint")!;
 const elAnnList = document.getElementById("ann-list")!;
+
+const elFilmstripBar = document.getElementById("filmstrip-bar")!;
+const elFilmToggle = document.getElementById("btn-film-toggle")!;
+const elFilmstripList = document.getElementById("filmstrip-list")!;
+const elFilmCollapsedLabel = document.getElementById("filmstrip-collapsed-label")!;
 
 const elLightbox = document.getElementById("lightbox")!;
 const elLbTitle = document.getElementById("lb-title")!;
@@ -149,7 +177,66 @@ const elLbClose = document.getElementById("lb-close")!;
 function applyHostContext(ctx: ReturnType<App["getHostContext"]> | undefined): void {
   if (!ctx) return;
   if (ctx.theme) applyDocumentTheme(ctx.theme);
-  if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  const hostLocale = (ctx as { locale?: string }).locale;
+  if (hostLocale) {
+    initLang(hostLocale);
+    syncStaticLocaleLabels();
+  }
+}
+
+function getFitLabel(mode: FitMode): string {
+  if (mode === "fit-page") return t("fitPage");
+  if (mode === "actual") return t("fitActual");
+  return t("fitWidth");
+}
+
+function syncStaticLocaleLabels(): void {
+  document.documentElement.lang = getLang() === "zh" ? "zh-CN" : "en";
+  elLangToggle.textContent = t("langSwitchLabel");
+  elOnlyChangedLabel.textContent = t("onlyChanged");
+  elBackLabel.textContent = t("gridBack");
+  elAnnotateLabel.textContent = t("notes");
+  elAnnotateBtn.title = t("notesTitle");
+  elAcceptAllLabel.textContent = t("acceptAll");
+  elAcceptAddressed.title = t("acceptAllTitle");
+  elSubmitLabel.textContent = t("submitNotes");
+  elSubmitNotes.title = t("submitNotesTitle");
+
+  elDeckPathInput.placeholder = t("deckPathPlaceholder");
+  elLoadPathBtn.textContent = t("open");
+  elRefreshDecksBtn.title = t("refreshTitle");
+  elClosePickerBtn.title = t("closeTitle");
+  elWorkspaceHeading.textContent = t("workspaceDecks");
+  elRecentHeading.textContent = t("recentDecks");
+
+  for (const btn of elColSwitch.querySelectorAll("button")) {
+    const c = btn.getAttribute("data-cols");
+    if (c === "2") btn.textContent = t("cols2");
+    else if (c === "3") btn.textContent = t("cols3");
+    else if (c === "4") btn.textContent = t("cols4");
+  }
+  for (const btn of elCmpSwitch.querySelectorAll("button")) {
+    const m = btn.getAttribute("data-cmp") as CompareMode | null;
+    if (m === "flash") btn.textContent = t("flash");
+    else if (m === "slider") btn.textContent = t("curtain");
+    else if (m === "stack") btn.textContent = t("stack");
+    else if (m === "heatmap") btn.textContent = t("heatmap");
+  }
+  for (const btn of elBaselineSwitch.querySelectorAll("button")) {
+    const b = btn.getAttribute("data-base");
+    if (b === "baseline") btn.textContent = t("vsInit");
+    else if (b === "prev") btn.textContent = t("vsPrev");
+  }
+
+  elFitModeLabel.textContent = getFitLabel(fitMode);
+  elHmTolLabel.textContent = t("hmTol");
+  elHmAlphaLabel.textContent = t("hmAlpha");
+  elAnnHeadLabel.textContent = t("notesHeading");
+  elAnnEmptyHint.textContent = t("notesEmptyHint");
+  elAnnCancel.textContent = t("cancel");
+  elLbTitle.textContent = t("zoomTitle");
+  elLbToggle1to1.textContent = t("zoomActual");
+  elLbClose.textContent = t("zoomClose");
 }
 
 function runInFetchPool<T>(task: () => Promise<T>): Promise<T> {
@@ -269,18 +356,12 @@ function isSlideChangedInMode(s: SlideItem): boolean {
   return s.changed;
 }
 
-function getSlideDiffPct(s: SlideItem): number | null {
-  if (baselineMode === "prev" && payload?.hasPrevBaseline) {
-    return s.prevDiffRatioPct ?? null;
-  }
-  return s.diffRatioPct;
-}
-
-function getSlideChangeCategories(s: SlideItem): ChangeCategory[] {
-  if (baselineMode === "prev" && payload?.hasPrevBaseline) {
-    return s.prevChangeCategories ?? [];
-  }
-  return s.changeCategories;
+function formatSlideStatusText(s: SlideItem): { label: string; cls: string } | null {
+  if (s.status === "added") return { label: t("statusAdded"), cls: "is-added" };
+  if (s.status === "removed") return { label: t("statusRemoved"), cls: "is-removed" };
+  if (s.moved) return { label: t("statusMoved"), cls: "is-moved" };
+  if (isSlideChangedInMode(s)) return { label: t("statusModified"), cls: "is-modified" };
+  return null;
 }
 
 function getActiveSlides(): SlideItem[] {
@@ -312,13 +393,12 @@ function getSlideTargetIndex(s: SlideItem): number {
 
 function getAnnotationsForSlide(s: SlideItem): AnnotationItem[] {
   if (!payload) return [];
-  const targetIdx = getSlideTargetIndex(s);
-  return payload.annotations.filter((a) => {
-    if (a.slide_id !== null && s.slideId !== null) {
-      return a.slide_id === s.slideId;
-    }
-    return a.slide_index === targetIdx;
-  });
+  if (s.slideId !== null && s.slideId !== undefined) {
+    const bySlideId = payload.annotations.filter((a) => a.slide_id !== null && a.slide_id === s.slideId);
+    if (bySlideId.length > 0) return bySlideId;
+  }
+  const idx = getSlideTargetIndex(s);
+  return payload.annotations.filter((a) => a.slide_id === null && a.slide_index === idx);
 }
 
 function getOpenAnnotations(): AnnotationItem[] {
@@ -331,21 +411,27 @@ function getAddressedAnnotations(): AnnotationItem[] {
   return payload.annotations.filter((a) => a.status === "addressed");
 }
 
-function formatAnnotationLine(a: AnnotationItem, i: number): string {
-  const shapeInfo = a.shape_name
-    ? ` [${a.shape_name}${a.shape_id !== null ? ` #${a.shape_id}` : ""}]`
-    : "";
-  const coord =
-    a.kind === "box"
-      ? `box(${Math.round(a.x * 100)}%,${Math.round(a.y * 100)}%,${Math.round(a.w * 100)}%×${Math.round(a.h * 100)}%)`
-      : `pt(${Math.round(a.x * 100)}%,${Math.round(a.y * 100)}%)`;
-  return `${i + 1}. P${String(a.slide_index).padStart(2, "0")}${shapeInfo} @ ${coord}: ${a.note}`;
+function resetAnnEditor(): void {
+  draftAnn = null;
+  editingAnnId = null;
+  editorMode = "create";
+  rejectBaseNote = "";
+  elAnnInput.value = "";
+  elAnnEditor.classList.add("hidden");
+}
+
+function formatAnnotationLine(a: AnnotationItem): string {
+  const slideTag = `P${String(a.slide_index).padStart(2, "0")}`;
+  const targetTag = a.shape_name
+    ? `${a.shape_name}${a.shape_id !== null ? ` (#${a.shape_id})` : ""}`
+    : `${a.kind}(${a.x.toFixed(3)},${a.y.toFixed(3)})`;
+  return `- [${slideTag}] [${a.status.toUpperCase()}] [${targetTag}] ${a.note}`;
 }
 
 async function syncModelContextPills(): Promise<void> {
   const caps = app.getHostCapabilities();
   if (!caps?.updateModelContext) return;
-  const hasDeck = Boolean(payload && payload.mode !== "empty" && payload.deckPath);
+  const hasDeck = Boolean(payload && payload.mode !== "empty");
   const open = getOpenAnnotations();
   const addressed = getAddressedAnnotations();
 
@@ -407,9 +493,9 @@ async function submitOpenAnnotations(): Promise<void> {
 
   const lines = open.map((a, idx) => {
     const shapeTag = a.shape_name
-      ? ` | 元素: \`${a.shape_name}\`${a.shape_id !== null ? ` (shape_id=${a.shape_id})` : ""}`
+      ? ` | shape: \`${a.shape_name}\`${a.shape_id !== null ? ` (shape_id=${a.shape_id})` : ""}`
       : "";
-    const excerpt = a.text_preview ? ` | 原文: "${a.text_preview}"` : "";
+    const excerpt = a.text_preview ? ` | text: "${a.text_preview}"` : "";
     const coord =
       a.kind === "box"
         ? `box(x=${a.x.toFixed(3)}, y=${a.y.toFixed(3)}, w=${a.w.toFixed(3)}, h=${a.h.toFixed(3)})`
@@ -417,15 +503,14 @@ async function submitOpenAnnotations(): Promise<void> {
     return `${idx + 1}. **[P${String(a.slide_index).padStart(2, "0")}]** (${coord}${shapeTag}${excerpt}) — ${a.note}`;
   });
 
-  const msg = [
-    `请根据以下 ${open.length} 条 PPT 审片批注修改 \`${payload.deckPath || payload.deckName}\`：`,
-    "",
-    ...lines,
-  ].join("\n");
+  const header =
+    getLang() === "zh"
+      ? `请根据以下 ${open.length} 条 PPT 审片批注修改 \`${payload.deckPath || payload.deckName}\`：`
+      : `Please update \`${payload.deckPath || payload.deckName}\` based on these ${open.length} slide review annotation(s):`;
 
   await app.sendMessage({
     role: "user",
-    content: [{ type: "text", text: msg }],
+    content: [{ type: "text", text: [header, "", ...lines].join("\n") }],
   });
 }
 
@@ -449,6 +534,7 @@ async function acceptAllAddressedAnnotations(): Promise<void> {
 }
 
 function updateTopbarControls(): void {
+  syncStaticLocaleLabels();
   const caps = app.getHostCapabilities();
   const hasDeck = Boolean(payload && payload.mode !== "empty");
 
@@ -457,9 +543,10 @@ function updateTopbarControls(): void {
     String(payload?.aspectRatio || 1.7778),
   );
 
-  for (const btn of elViewSwitch.querySelectorAll("button")) {
-    btn.classList.toggle("active", btn.getAttribute("data-view") === viewMode);
-  }
+  elTopbarGridLeft.classList.toggle("hidden", viewMode !== "grid");
+  elTopbarDetailLeft.classList.toggle("hidden", viewMode !== "detail");
+  elAnnotateBtn.classList.toggle("hidden", viewMode !== "detail" || !hasDeck);
+
   for (const btn of elColSwitch.querySelectorAll("button")) {
     btn.classList.toggle("active", Number(btn.getAttribute("data-cols")) === gridCols);
   }
@@ -467,7 +554,7 @@ function updateTopbarControls(): void {
   elRemovedGrid.style.setProperty("--grid-cols", String(gridCols));
 
   if (!payload || !hasDeck) {
-    elDeckMeta.textContent = "选择演示文稿";
+    elDeckMeta.textContent = t("selectDeck");
     elOnlyChanged.classList.add("hidden");
     elBaselineSwitch.classList.add("hidden");
     elAcceptAddressed.classList.add("hidden");
@@ -479,8 +566,8 @@ function updateTopbarControls(): void {
   }
 
   const totalSlots = payload.slides.filter((s) => s.status !== "removed").length;
-  elDeckMeta.textContent = `${payload.deckName} · ${totalSlots}页`;
-  elDeckPicker.classList.toggle("hidden", !pickerOpen);
+  elDeckMeta.textContent = `${payload.deckName} · ${totalSlots}${t("deckMetaSuffix")}`;
+  elDeckPicker.classList.toggle("hidden", !pickerOpen || viewMode !== "grid");
 
   const changedTotal = payload.slides.filter((s) => s.status !== "removed" && isSlideChangedInMode(s)).length;
   elChangedCount.textContent = String(changedTotal);
@@ -501,7 +588,7 @@ function updateTopbarControls(): void {
   elSubmitNotes.classList.toggle("hidden", !canSend || openCount === 0);
 
   if (payload.externalEdits?.detected) {
-    elExtWarn.textContent = `⚠ 检测到磁盘 .pptx 存在外部修改（${payload.externalEdits.reason}），请确认后再同步或覆盖。`;
+    elExtWarn.innerHTML = `${iconSvg("warn", 13)}<span>${t("extWarnPrefix")}${payload.externalEdits.reason}${t("extWarnSuffix")}</span>`;
     elExtWarn.classList.remove("hidden");
   } else {
     elExtWarn.classList.add("hidden");
@@ -509,9 +596,12 @@ function updateTopbarControls(): void {
 
   const missingFonts = Array.isArray(payload.missingFonts) ? payload.missingFonts : [];
   if (missingFonts.length > 0) {
-    const shown = missingFonts.slice(0, 4).join("、");
-    const extra = missingFonts.length > 4 ? ` 等 ${missingFonts.length} 项` : "";
-    elFontWarn.textContent = `⚠ 本机缺少文稿字体（${shown}${extra}），渲染可能出现自动替字与折行漂移风险。`;
+    const shown = missingFonts.slice(0, 4).join(", ");
+    const extra =
+      missingFonts.length > 4
+        ? `${t("fontWarnMore")}${missingFonts.length}${t("fontWarnItemUnit")}`
+        : "";
+    elFontWarn.innerHTML = `${iconSvg("warn", 13)}<span>${t("fontWarnPrefix")}${shown}${extra}${t("fontWarnSuffix")}</span>`;
     elFontWarn.classList.remove("hidden");
   } else {
     elFontWarn.classList.add("hidden");
@@ -520,15 +610,14 @@ function updateTopbarControls(): void {
 
 function buildSlideCard(s: SlideItem): HTMLElement {
   const card = document.createElement("article");
-  const changed = isSlideChangedInMode(s);
-  card.className = `slide-card${s.status === "added" ? " is-added" : s.status === "removed" ? " is-removed" : changed ? " is-changed" : ""}`;
+  card.className = `slide-card${s.status === "removed" ? " is-removed" : ""}`;
 
   const wrap = document.createElement("div");
   wrap.className = "thumb-wrap";
 
   const placeholder = document.createElement("span");
   placeholder.className = "thumb-placeholder";
-  placeholder.textContent = `加载 ${s.id}…`;
+  placeholder.textContent = `${t("loadingSlide")} ${s.id}…`;
   wrap.appendChild(placeholder);
 
   const img = document.createElement("img");
@@ -536,65 +625,51 @@ function buildSlideCard(s: SlideItem): HTMLElement {
   img.className = "hidden";
   wrap.appendChild(img);
 
-  const tl = document.createElement("span");
-  tl.className = "badge-tl";
-  tl.textContent = s.id + (s.hidden ? " (隐藏)" : "");
-  wrap.appendChild(tl);
+  // Clean single-row footer below unobstructed 16:9 thumbnail
+  const foot = document.createElement("div");
+  foot.className = "card-foot";
 
-  const diffPct = getSlideDiffPct(s);
-  if (s.status === "added" || s.status === "removed" || s.moved || changed) {
-    const tr = document.createElement("span");
-    const cls =
-      s.status === "added"
-        ? "st-added"
-        : s.status === "removed"
-          ? "st-removed"
-          : s.moved
-            ? "st-moved"
-            : "st-modified";
-    tr.className = `badge-tr ${cls}`;
-    const pctTag = diffPct !== null && diffPct > 0 ? ` ${diffPct.toFixed(1)}%` : "";
-    tr.textContent =
-      s.status === "added"
-        ? "新增"
-        : s.status === "removed"
-          ? "已删"
-          : (s.moved ? "调序" : "修改") + pctTag;
-    wrap.appendChild(tr);
+  const footLeft = document.createElement("div");
+  footLeft.className = "card-foot-left";
+
+  const numEl = document.createElement("span");
+  numEl.className = "card-num";
+  numEl.textContent = s.id.replace(/^P/i, "");
+
+  const titleEl = document.createElement("span");
+  titleEl.className = "card-title";
+  titleEl.textContent = s.title + (s.hidden ? ` (${t("hiddenSlide")})` : "");
+
+  footLeft.appendChild(numEl);
+  footLeft.appendChild(titleEl);
+
+  const footMeta = document.createElement("div");
+  footMeta.className = "card-foot-meta";
+
+  const stInfo = payload?.mode === "diff" ? formatSlideStatusText(s) : null;
+  if (stInfo) {
+    const dot = document.createElement("span");
+    dot.className = `card-dot ${stInfo.cls}`;
+    dot.title = stInfo.label;
+    footMeta.appendChild(dot);
   }
 
   const slideAnns = getAnnotationsForSlide(s);
-  const slideOpen = slideAnns.filter((a) => a.status === "open");
-  const slideAddressed = slideAnns.filter((a) => a.status === "addressed");
-  if (slideOpen.length > 0) {
-    const bl = document.createElement("span");
-    bl.className = "badge-bl";
-    bl.textContent = `✎ ${slideOpen.length}`;
-    wrap.appendChild(bl);
+  const openN = slideAnns.filter((a) => a.status === "open").length;
+  const addrN = slideAnns.filter((a) => a.status === "addressed").length;
+  if (openN > 0) {
+    const badge = document.createElement("span");
+    badge.className = "card-ann-badge is-open";
+    badge.textContent = String(openN);
+    footMeta.appendChild(badge);
+  } else if (addrN > 0) {
+    const badge = document.createElement("span");
+    badge.className = "card-ann-badge is-addressed";
+    badge.textContent = String(addrN);
+    footMeta.appendChild(badge);
   }
-  if (slideAddressed.length > 0) {
-    const bl2 = document.createElement("span");
-    bl2.className = slideOpen.length > 0 ? "badge-bl-stack" : "badge-bl is-addressed";
-    bl2.textContent = `待验 ${slideAddressed.length}`;
-    wrap.appendChild(bl2);
-  }
 
-  const foot = document.createElement("div");
-  foot.className = "card-foot";
-  const titleEl = document.createElement("span");
-  titleEl.className = "card-title";
-  titleEl.textContent = s.title;
-
-  const footMeta = document.createElement("span");
-  footMeta.className = "card-foot-meta";
-
-  const cats = getSlideChangeCategories(s);
-  const subEl = document.createElement("span");
-  subEl.className = "card-sub";
-  subEl.textContent = cats.length ? cats.join("/") : (s.section || "");
-  footMeta.appendChild(subEl);
-
-  foot.appendChild(titleEl);
+  foot.appendChild(footLeft);
   foot.appendChild(footMeta);
 
   card.appendChild(wrap);
@@ -641,7 +716,7 @@ function renderGridView(): void {
             img.classList.remove("hidden");
             ph?.classList.add("hidden");
           } else if (ph) {
-            ph.textContent = "无缩略图";
+            ph.textContent = t("noThumb");
           }
         });
       }
@@ -653,6 +728,7 @@ function renderGridView(): void {
   elRemovedGrid.innerHTML = "";
 
   if (!payload || payload.mode === "empty" || payload.slides.length === 0) {
+    elEmptyState.textContent = t("emptyDeckHint");
     elEmptyState.classList.remove("hidden");
     elRemovedSection.classList.add("hidden");
     return;
@@ -661,7 +737,7 @@ function renderGridView(): void {
 
   const active = getActiveSlides();
   if (active.length === 0) {
-    elEmptyState.textContent = "当前过滤条件下无幻灯片。";
+    elEmptyState.textContent = t("emptyFiltered");
     elEmptyState.classList.remove("hidden");
   } else {
     for (const s of active) {
@@ -671,7 +747,7 @@ function renderGridView(): void {
 
   const removed = getRemovedSlides();
   if (removed.length > 0 && !onlyChanged) {
-    elRemovedSummary.textContent = `已删除页面 (${removed.length})`;
+    elRemovedSummary.textContent = `${t("removedSection")} (${removed.length})`;
     for (const s of removed) {
       elRemovedGrid.appendChild(buildSlideCard(s));
     }
@@ -707,12 +783,13 @@ function attachSvgOverlay(frame: HTMLElement, slide: SlideItem, shapes: ShapeHit
       rejectBaseNote = "";
       const shapeTag = draft.shape_name
         ? `${draft.shape_name}${draft.shape_id !== null ? ` (#${draft.shape_id})` : ""}`
-        : `自由坐标 (${Math.round(draft.x * 100)}%, ${Math.round(draft.y * 100)}%)`;
+        : `${t("freeCoord")} (${Math.round(draft.x * 100)}%, ${Math.round(draft.y * 100)}%)`;
       elAnnDraftTarget.textContent = shapeTag;
       elAnnInput.value = "";
-      elAnnInput.placeholder = "输入修改意见，回车保存到 annotations.json…";
-      elAnnSave.textContent = "保存";
+      elAnnInput.placeholder = t("annPlaceholder");
+      elAnnSave.textContent = t("save");
       elAnnTray.classList.remove("hidden");
+      elAnnEmptyHint.classList.add("hidden");
       elAnnEditor.classList.remove("hidden");
       elAnnInput.focus();
     },
@@ -761,25 +838,20 @@ function attachSvgOverlay(frame: HTMLElement, slide: SlideItem, shapes: ShapeHit
   });
 }
 
-function resetAnnEditor(): void {
-  draftAnn = null;
-  editingAnnId = null;
-  editorMode = "create";
-  rejectBaseNote = "";
-  elAnnSave.textContent = "保存";
-  elAnnInput.placeholder = "输入修改意见，回车保存到 annotations.json…";
-  elAnnEditor.classList.add("hidden");
-}
-
 function renderAnnotationTray(slide: SlideItem): void {
   const anns = getAnnotationsForSlide(slide);
-  elSlideAnnCount.textContent = String(anns.filter((a) => a.status !== "resolved").length);
+  elSlideAnnCount.textContent = String(anns.length);
+  elAnnHeadCount.textContent = String(anns.length);
 
-  if (!annotating && anns.length === 0 && !draftAnn) {
+  // On-demand visibility: hide completely when empty AND not annotating AND no draft open
+  const hasDraft = !elAnnEditor.classList.contains("hidden");
+  if (!annotating && anns.length === 0 && !hasDraft) {
     elAnnTray.classList.add("hidden");
     return;
   }
+
   elAnnTray.classList.remove("hidden");
+  elAnnEmptyHint.classList.toggle("hidden", anns.length > 0 || hasDraft);
   elAnnList.innerHTML = "";
 
   anns.forEach((a, idx) => {
@@ -788,35 +860,44 @@ function renderAnnotationTray(slide: SlideItem): void {
 
     const left = document.createElement("div");
     left.className = "ann-item-left";
+    left.addEventListener("click", () => {
+      selectedAnnId = a.id;
+      activeSvgLayer?.setState({
+        shapes: currentDetailShapes,
+        annotations: anns,
+        selectedId: selectedAnnId,
+        annotating,
+      });
+    });
 
     const num = document.createElement("span");
     num.className = "ann-num";
     num.textContent = String(idx + 1);
+
     left.appendChild(num);
 
     if (a.status === "addressed" || a.status === "resolved") {
-      const stChip = document.createElement("span");
-      stChip.className = `ann-status-chip ${a.status === "addressed" ? "is-addressed" : "is-resolved"}`;
-      stChip.textContent = a.status === "addressed" ? "已改·待验收" : "已解决";
-      left.appendChild(stChip);
+      const chip = document.createElement("span");
+      chip.className = `ann-status-chip ${a.status === "addressed" ? "is-addressed" : "is-resolved"}`;
+      chip.textContent = a.status === "addressed" ? t("statusAddressed") : t("statusResolved");
+      left.appendChild(chip);
     }
 
     if (a.shape_name) {
-      const stag = document.createElement("span");
-      stag.className = "ann-shape-tag";
-      stag.textContent = `${a.shape_name}${a.shape_id !== null ? ` #${a.shape_id}` : ""}`;
-      stag.title = a.text_preview || a.shape_name;
-      left.appendChild(stag);
+      const tag = document.createElement("span");
+      tag.className = "ann-shape-tag";
+      tag.textContent = a.shape_name;
+      left.appendChild(tag);
     }
 
-    const text = document.createElement("span");
-    text.className = "ann-text";
-    text.textContent = a.note;
-    text.title = a.note;
-    left.appendChild(text);
+    const txt = document.createElement("span");
+    txt.className = "ann-text";
+    txt.textContent = a.note;
+    txt.title = a.note;
+    left.appendChild(txt);
 
     const actions = document.createElement("div");
-    actions.className = "topbar-group";
+    actions.className = "ann-actions";
 
     const setStatus = (nextStatus: "open" | "resolved") => {
       if (!payload) return;
@@ -842,8 +923,9 @@ function renderAnnotationTray(slide: SlideItem): void {
 
     const editBtn = document.createElement("button");
     editBtn.type = "button";
-    editBtn.className = "icon-btn";
-    editBtn.textContent = "改";
+    editBtn.className = "hs-ghost-circle";
+    editBtn.title = t("edit");
+    editBtn.innerHTML = iconSvg("edit", 12);
     editBtn.addEventListener("click", () => {
       editingAnnId = a.id;
       editorMode = "edit";
@@ -860,9 +942,10 @@ function renderAnnotationTray(slide: SlideItem): void {
       };
       elAnnDraftTarget.textContent = a.shape_name || `P${String(a.slide_index).padStart(2, "0")}`;
       elAnnInput.value = a.note;
-      elAnnInput.placeholder = "输入修改意见，回车保存到 annotations.json…";
-      elAnnSave.textContent = "保存";
+      elAnnInput.placeholder = t("annPlaceholder");
+      elAnnSave.textContent = t("save");
       elAnnTray.classList.remove("hidden");
+      elAnnEmptyHint.classList.add("hidden");
       elAnnEditor.classList.remove("hidden");
       elAnnInput.focus();
     });
@@ -870,22 +953,22 @@ function renderAnnotationTray(slide: SlideItem): void {
     if (a.status === "open") {
       const acceptBtn = document.createElement("button");
       acceptBtn.type = "button";
-      acceptBtn.className = "icon-btn";
-      acceptBtn.textContent = "✓ 通过";
+      acceptBtn.className = "ann-pass-pill";
+      acceptBtn.innerHTML = `${iconSvg("check", 11)}<span>${t("pass")}</span>`;
       acceptBtn.addEventListener("click", () => setStatus("resolved"));
-      actions.appendChild(editBtn);
       actions.appendChild(acceptBtn);
+      actions.appendChild(editBtn);
     } else if (a.status === "addressed") {
       const acceptBtn = document.createElement("button");
       acceptBtn.type = "button";
-      acceptBtn.className = "icon-btn accept";
-      acceptBtn.textContent = "✓ 通过";
+      acceptBtn.className = "ann-pass-pill";
+      acceptBtn.innerHTML = `${iconSvg("check", 11)}<span>${t("pass")}</span>`;
       acceptBtn.addEventListener("click", () => setStatus("resolved"));
 
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
-      rejectBtn.className = "icon-btn";
-      rejectBtn.textContent = "↺ 打回";
+      rejectBtn.className = "ann-reject-pill";
+      rejectBtn.textContent = t("reject");
       rejectBtn.addEventListener("click", () => {
         editingAnnId = a.id;
         editorMode = "reject";
@@ -900,11 +983,12 @@ function renderAnnotationTray(slide: SlideItem): void {
           shape_name: a.shape_name,
           text_preview: a.text_preview,
         };
-        elAnnDraftTarget.textContent = `打回 · ${a.shape_name || `P${String(a.slide_index).padStart(2, "0")}`}`;
+        elAnnDraftTarget.textContent = `${t("rejectPrefix")} · ${a.shape_name || `P${String(a.slide_index).padStart(2, "0")}`}`;
         elAnnInput.value = "";
-        elAnnInput.placeholder = "可选：补充打回原因（直接回车保留原批注并打回）…";
-        elAnnSave.textContent = "确认打回";
+        elAnnInput.placeholder = t("rejectPlaceholder");
+        elAnnSave.textContent = t("confirmReject");
         elAnnTray.classList.remove("hidden");
+        elAnnEmptyHint.classList.add("hidden");
         elAnnEditor.classList.remove("hidden");
         elAnnInput.focus();
       });
@@ -915,16 +999,18 @@ function renderAnnotationTray(slide: SlideItem): void {
     } else {
       const reopenBtn = document.createElement("button");
       reopenBtn.type = "button";
-      reopenBtn.className = "icon-btn";
-      reopenBtn.textContent = "↺ 重开";
+      reopenBtn.className = "hs-ghost-circle";
+      reopenBtn.title = t("reopen");
+      reopenBtn.innerHTML = iconSvg("undo", 12);
       reopenBtn.addEventListener("click", () => setStatus("open"));
       actions.appendChild(reopenBtn);
     }
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "icon-btn";
-    delBtn.textContent = "删";
+    delBtn.className = "hs-ghost-circle";
+    delBtn.title = t("del");
+    delBtn.innerHTML = iconSvg("trash", 12);
     delBtn.addEventListener("click", () => {
       if (!payload) return;
       void app
@@ -950,6 +1036,84 @@ function renderAnnotationTray(slide: SlideItem): void {
   });
 }
 
+function applyFitModeClass(): void {
+  elStageCard.classList.toggle("is-fit-page", fitMode === "fit-page");
+  elStageCard.classList.toggle("is-actual", fitMode === "actual");
+  elFitModeLabel.textContent = getFitLabel(fitMode);
+}
+
+function cycleFitMode(): void {
+  fitMode = fitMode === "fit-width" ? "fit-page" : fitMode === "fit-page" ? "actual" : "fit-width";
+  applyFitModeClass();
+}
+
+function renderFilmstrip(activeSlide: SlideItem): void {
+  const list = getDetailNavigationList();
+  elFilmstripBar.classList.toggle("is-collapsed", filmCollapsed);
+  elFilmstripList.classList.toggle("hidden", filmCollapsed);
+  elFilmCollapsedLabel.classList.toggle("hidden", !filmCollapsed);
+
+  if (filmCollapsed) {
+    elFilmToggle.innerHTML = `${iconSvg("chevronUp", 12)}<span>${t("filmShow")}</span>`;
+    elFilmToggle.title = t("filmShow");
+    elFilmCollapsedLabel.textContent = `${activeSlide.id} · ${list.findIndex((x) => x.id === activeSlide.id) + 1}/${list.length}`;
+    return;
+  }
+
+  elFilmToggle.innerHTML = iconSvg("chevronDown", 12);
+  elFilmToggle.title = t("filmHideTitle");
+  elFilmstripList.innerHTML = "";
+
+  const isDiff = payload?.mode === "diff";
+  for (const s of list) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `film-item${s.id === activeSlide.id ? " active" : ""}`;
+    item.title = `${s.id} · ${s.title}`;
+
+    const img = document.createElement("img");
+    img.alt = s.id;
+    item.appendChild(img);
+
+    const num = document.createElement("span");
+    num.className = "film-num";
+    num.textContent = s.id.replace(/^P/i, "");
+    item.appendChild(num);
+
+    const slideAnns = getAnnotationsForSlide(s);
+    const hasOpen = slideAnns.some((a) => a.status === "open");
+    const hasAddr = slideAnns.some((a) => a.status === "addressed");
+    const isChanged = isDiff && (isSlideChangedInMode(s) || s.status === "added");
+    if (hasOpen || hasAddr || isChanged) {
+      const dot = document.createElement("span");
+      dot.className = `film-dot ${hasOpen ? "is-open" : hasAddr ? "is-addressed" : "is-changed"}`;
+      item.appendChild(dot);
+    }
+
+    item.addEventListener("click", () => {
+      if (s.id === selectedSlideId) return;
+      resetAnnEditor();
+      selectedSlideId = s.id;
+      renderDetailView();
+    });
+
+    elFilmstripList.appendChild(item);
+
+    const ver: "before" | "after" | "prev" = s.status === "removed" ? getSlideBeforeVersion() : "after";
+    const idx = s.status === "removed" ? getSlideBeforeIndex(s) : s.afterIndex;
+    if (idx !== null) {
+      void fetchSlideImage(idx, ver, "thumb").then((res) => {
+        if (res) img.src = res.uri;
+      });
+    }
+  }
+
+  const activeBtn = elFilmstripList.querySelector(".film-item.active");
+  if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+    activeBtn.scrollIntoView({ block: "nearest", inline: "center" });
+  }
+}
+
 async function renderDetailStage(slide: SlideItem): Promise<void> {
   const seq = ++renderSeq;
 
@@ -972,29 +1136,70 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
   disposeActiveHeatmap();
   elStageCard.innerHTML = "";
   activeSvgLayer = null;
+  applyFitModeClass();
 
-  // Prefetch next/prev slides in lossless quality & shapes quietly
+  // Quietly prefetch neighboring slides
   const list = getDetailNavigationList();
   const pos = list.findIndex((x) => x.id === slide.id);
   if (pos >= 0) {
     const neighbors = [list[pos - 1], list[pos + 1]].filter(Boolean);
     for (const nb of neighbors) {
-      if (nb.afterIndex !== null) {
-        void fetchSlideImage(nb.afterIndex, "after", "lossless");
-      } else {
-        const nbBefore = getSlideBeforeIndex(nb);
-        if (nbBefore !== null) void fetchSlideImage(nbBefore, bVer, "lossless");
-      }
+      if (nb.afterIndex !== null) void fetchSlideImage(nb.afterIndex, "after", "lossless");
+      const nbBefore = getSlideBeforeIndex(nb);
+      if (nbBefore !== null && !isPreviewOnly) void fetchSlideImage(nbBefore, bVer, "lossless");
       void fetchSlideShapes(nb);
     }
   }
 
   const beforeUri = bRes?.uri ?? null;
   const afterUri = aRes?.uri ?? null;
+  const canCompare = Boolean(beforeUri && afterUri && !isPreviewOnly);
 
-  if (compareMode === "stack" || !beforeUri || !afterUri) {
+  if (!canCompare) {
+    const uri = afterUri ?? beforeUri;
+    if (!uri) {
+      elStageCard.innerHTML = `<div class="empty-state">${t("renderMissing")}</div>`;
+      renderAnnotationTray(slide);
+      return;
+    }
+
+    const frame = document.createElement("div");
+    frame.className = "stage-frame";
+    const img = document.createElement("img");
+    img.src = uri;
+    frame.appendChild(img);
+
+    const actions = document.createElement("div");
+    actions.className = "stage-actions";
+
+    const fitBtn = document.createElement("button");
+    fitBtn.type = "button";
+    fitBtn.className = "stage-float-btn";
+    fitBtn.innerHTML = `${iconSvg("fit", 11)}<span>${getFitLabel(fitMode)}</span>`;
+    fitBtn.addEventListener("click", () => {
+      cycleFitMode();
+      fitBtn.innerHTML = `${iconSvg("fit", 11)}<span>${getFitLabel(fitMode)}</span>`;
+    });
+
+    const zoomBtn = document.createElement("button");
+    zoomBtn.type = "button";
+    zoomBtn.className = "stage-float-btn";
+    zoomBtn.innerHTML = `${iconSvg("zoom", 11)}<span>1:1</span>`;
+    zoomBtn.addEventListener("click", () => openLightbox(`${slide.id} · ${slide.title}`, uri));
+
+    actions.appendChild(fitBtn);
+    actions.appendChild(zoomBtn);
+    frame.appendChild(actions);
+
+    attachSvgOverlay(frame, slide, slideShapes);
+    elStageCard.appendChild(frame);
+    renderAnnotationTray(slide);
+    return;
+  }
+
+  if (compareMode === "stack") {
     const stack = document.createElement("div");
-    stack.className = "stack-grid";
+    stack.className = "stage-stack";
 
     if (afterUri) {
       const fAfter = document.createElement("div");
@@ -1003,20 +1208,18 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
       img.src = afterUri;
       fAfter.appendChild(img);
 
-      if (!isPreviewOnly) {
-        const tag = document.createElement("span");
-        tag.className = "stage-tag is-after";
-        tag.textContent = "AFTER (最新版)";
-        fAfter.appendChild(tag);
-      }
+      const tag = document.createElement("span");
+      tag.className = "stage-tag is-after";
+      tag.textContent = `${t("afterLabel")} · ${slide.id}`;
+      fAfter.appendChild(tag);
 
       const actions = document.createElement("div");
       actions.className = "stage-actions";
       const zoomBtn = document.createElement("button");
       zoomBtn.type = "button";
-      zoomBtn.className = "zoom-trigger";
-      zoomBtn.textContent = "🔍 1:1";
-      zoomBtn.addEventListener("click", () => openLightbox(`${slide.id} · After`, afterUri));
+      zoomBtn.className = "stage-float-btn";
+      zoomBtn.innerHTML = `${iconSvg("zoom", 11)}<span>1:1</span>`;
+      zoomBtn.addEventListener("click", () => openLightbox(`${slide.id} · ${t("afterLabel")}`, afterUri));
       actions.appendChild(zoomBtn);
       fAfter.appendChild(actions);
 
@@ -1033,16 +1236,16 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
 
       const tag = document.createElement("span");
       tag.className = "stage-tag is-before";
-      tag.textContent = baselineMode === "prev" ? "BEFORE (上一轮)" : "BEFORE (初版)";
+      tag.textContent = baselineMode === "prev" ? t("beforePrevLabel") : t("beforeLabel");
       fBefore.appendChild(tag);
 
       const actions = document.createElement("div");
       actions.className = "stage-actions";
       const zoomBtn = document.createElement("button");
       zoomBtn.type = "button";
-      zoomBtn.className = "zoom-trigger";
-      zoomBtn.textContent = "🔍 1:1";
-      zoomBtn.addEventListener("click", () => openLightbox(`${slide.id} · Before`, beforeUri));
+      zoomBtn.className = "stage-float-btn";
+      zoomBtn.innerHTML = `${iconSvg("zoom", 11)}<span>1:1</span>`;
+      zoomBtn.addEventListener("click", () => openLightbox(`${slide.id} · ${t("beforeLabel")}`, beforeUri));
       actions.appendChild(zoomBtn);
       fBefore.appendChild(actions);
 
@@ -1055,29 +1258,29 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
     const frame = document.createElement("div");
     frame.className = "stage-frame";
     const img = document.createElement("img");
-    img.src = flashShowBefore ? beforeUri : afterUri;
+    img.src = flashShowBefore ? beforeUri! : afterUri!;
     frame.appendChild(img);
 
     const tag = document.createElement("span");
     tag.className = `stage-tag ${flashShowBefore ? "is-before" : "is-after"}`;
-    tag.textContent = flashShowBefore ? "BEFORE (按 Space 切换)" : "AFTER (按 Space 切换)";
+    tag.textContent = flashShowBefore ? t("flashBeforeTag") : t("flashAfterTag");
     frame.appendChild(tag);
 
     const actions = document.createElement("div");
     actions.className = "stage-actions";
     const flipBtn = document.createElement("button");
     flipBtn.type = "button";
-    flipBtn.className = "zoom-trigger";
-    flipBtn.textContent = "⇄ 闪切";
+    flipBtn.className = "stage-float-btn";
+    flipBtn.innerHTML = `${iconSvg("flip", 11)}<span>${t("flash")}</span>`;
     flipBtn.addEventListener("click", () => {
       flashShowBefore = !flashShowBefore;
       void renderDetailStage(slide);
     });
     const zoomBtn = document.createElement("button");
     zoomBtn.type = "button";
-    zoomBtn.className = "zoom-trigger";
-    zoomBtn.textContent = "🔍 1:1";
-    zoomBtn.addEventListener("click", () => openLightbox(`${slide.id}`, img.src));
+    zoomBtn.className = "stage-float-btn";
+    zoomBtn.innerHTML = `${iconSvg("zoom", 11)}<span>1:1</span>`;
+    zoomBtn.addEventListener("click", () => openLightbox(`${slide.id} · ${slide.title}`, img.src));
     actions.appendChild(flipBtn);
     actions.appendChild(zoomBtn);
     frame.appendChild(actions);
@@ -1096,13 +1299,13 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
     frame.className = "stage-frame";
 
     const imgAfter = document.createElement("img");
-    imgAfter.src = afterUri;
+    imgAfter.src = afterUri!;
     frame.appendChild(imgAfter);
 
     const wrapBefore = document.createElement("div");
     wrapBefore.className = "curtain-before-wrap";
     const imgBefore = document.createElement("img");
-    imgBefore.src = beforeUri;
+    imgBefore.src = beforeUri!;
     wrapBefore.appendChild(imgBefore);
     frame.appendChild(wrapBefore);
 
@@ -1118,13 +1321,13 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
         divider.className = "curtain-divider-x";
         divider.style.left = `${curtainPct}%`;
         divider.style.top = "0";
-        handle.textContent = "⇄";
+        handle.innerHTML = iconSvg("axisX", 12);
       } else {
         wrapBefore.style.clipPath = `inset(0 0 ${100 - curtainPct}% 0)`;
         divider.className = "curtain-divider-y";
         divider.style.top = `${curtainPct}%`;
         divider.style.left = "0";
-        handle.textContent = "⇅";
+        handle.innerHTML = iconSvg("axisY", 12);
       }
     };
     applyCurtain();
@@ -1157,18 +1360,18 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
 
     const tag = document.createElement("span");
     tag.className = "stage-tag";
-    tag.textContent = "BEFORE / AFTER 卷帘";
+    tag.textContent = t("curtainTag");
     frame.appendChild(tag);
 
     const actions = document.createElement("div");
     actions.className = "stage-actions";
     const axisBtn = document.createElement("button");
     axisBtn.type = "button";
-    axisBtn.className = "zoom-trigger";
-    axisBtn.textContent = curtainAxis === "x" ? "⇄ 左右" : "⇅ 上下";
+    axisBtn.className = "stage-float-btn";
+    axisBtn.textContent = curtainAxis === "x" ? t("curtainAxisX") : t("curtainAxisY");
     axisBtn.addEventListener("click", () => {
       curtainAxis = curtainAxis === "x" ? "y" : "x";
-      axisBtn.textContent = curtainAxis === "x" ? "⇄ 左右" : "⇅ 上下";
+      axisBtn.textContent = curtainAxis === "x" ? t("curtainAxisX") : t("curtainAxisY");
       applyCurtain();
     });
     actions.appendChild(axisBtn);
@@ -1184,16 +1387,16 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
 
     const tag = document.createElement("span");
     tag.className = "stage-tag";
-    tag.textContent = "实时像素差异热力图";
+    tag.textContent = t("heatmapTag");
     frame.appendChild(tag);
 
     const actions = document.createElement("div");
     actions.className = "stage-actions";
     const zoomBtn = document.createElement("button");
     zoomBtn.type = "button";
-    zoomBtn.className = "zoom-trigger";
-    zoomBtn.textContent = "🔍 1:1";
-    zoomBtn.addEventListener("click", () => openLightbox(`${slide.id} · Diff Heatmap`, canvas.toDataURL("image/png")));
+    zoomBtn.className = "stage-float-btn";
+    zoomBtn.innerHTML = `${iconSvg("zoom", 11)}<span>1:1</span>`;
+    zoomBtn.addEventListener("click", () => openLightbox(`${slide.id} · ${t("heatmapTag")}`, canvas.toDataURL("image/png")));
     actions.appendChild(zoomBtn);
     frame.appendChild(actions);
 
@@ -1201,14 +1404,14 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
     elStageCard.appendChild(frame);
     renderAnnotationTray(slide);
 
-    const session = await createHeatmapRenderer(canvas, beforeUri, afterUri);
+    const session = await createHeatmapRenderer(canvas, beforeUri!, afterUri!);
     if (!session || seq !== renderSeq || viewMode !== "detail") {
       session?.dispose();
       return;
     }
     activeHeatmap = session;
     activeHeatmap.render(heatmapTolerance, heatmapOpacity);
-    elHmEngine.textContent = session.engine === "webgl2" ? "WebGL2 Shader" : "Canvas2D";
+    elHmEngine.textContent = session.engine === "webgl2" ? "WebGL2" : "Canvas2D";
     return;
   }
 
@@ -1232,28 +1435,27 @@ function renderDetailView(): void {
   }
   const slide = list[idx];
 
-  elPrevSlide.disabled = idx <= 0;
-  elNextSlide.disabled = idx >= list.length - 1;
-  elDetailTitle.textContent = `${slide.id} · ${slide.title}`;
+  elDetailNum.textContent = slide.id;
+  elDetailTitle.textContent = slide.title;
 
-  const diffPct = getSlideDiffPct(slide);
-  elDetailBadge.textContent =
-    diffPct !== null ? `${slide.status} · ${diffPct.toFixed(2)}%` : slide.status;
-
-  const cats = getSlideChangeCategories(slide);
-  if (cats.length > 0) {
-    elDetailCats.textContent = cats.join(" · ");
-    elDetailCats.classList.remove("hidden");
+  const isDiff = payload?.mode === "diff";
+  const stInfo = isDiff ? formatSlideStatusText(slide) : null;
+  if (stInfo) {
+    elDetailBadge.textContent = stInfo.label;
+    elDetailBadge.className = `detail-status-pill ${stInfo.cls}`;
   } else {
-    elDetailCats.classList.add("hidden");
+    elDetailBadge.className = "detail-status-pill hidden";
   }
 
+  // Hide compare subbar completely in single-deck preview mode
+  elDetailSubbar.classList.toggle("hidden", !isDiff);
   elAnnotateBtn.classList.toggle("pin-active", annotating);
   for (const btn of elCmpSwitch.querySelectorAll("button")) {
     btn.classList.toggle("active", btn.getAttribute("data-cmp") === compareMode);
   }
-  elHmControls.classList.toggle("hidden", compareMode !== "heatmap");
+  elHmControls.classList.toggle("hidden", !isDiff || compareMode !== "heatmap");
 
+  renderFilmstrip(slide);
   void renderDetailStage(slide);
 }
 
@@ -1275,7 +1477,7 @@ async function saveDraftOrEdit(): Promise<void> {
   const rawInput = elAnnInput.value.trim();
   let note: string;
   if (editorMode === "reject") {
-    note = rawInput ? `${rejectBaseNote} [打回: ${rawInput}]` : rejectBaseNote;
+    note = rawInput ? `${rejectBaseNote} [${t("rejectPrefix")}: ${rawInput}]` : rejectBaseNote;
     if (!note) return;
   } else {
     if (!rawInput) return;
@@ -1311,25 +1513,11 @@ async function saveDraftOrEdit(): Promise<void> {
   resetAnnEditor();
   updateTopbarControls();
   await syncModelContextPills();
+  renderFilmstrip(slide);
   renderDetailStage(slide);
 }
 
-// Wire static UI controls
-elViewSwitch.addEventListener("click", (ev) => {
-  const btn = (ev.target as Element).closest("button[data-view]");
-  if (!btn) return;
-  const nextView = btn.getAttribute("data-view") as "grid" | "detail";
-  if (nextView !== viewMode) {
-    resetAnnEditor();
-  }
-  viewMode = nextView;
-  if (viewMode === "detail" && !selectedSlideId) {
-    const active = getActiveSlides();
-    selectedSlideId = active[0]?.id ?? null;
-  }
-  render();
-});
-
+// Static control bindings
 elColSwitch.addEventListener("click", (ev) => {
   const btn = (ev.target as Element).closest("button[data-cols]");
   if (!btn) return;
@@ -1347,6 +1535,31 @@ elBaselineSwitch.addEventListener("click", (ev) => {
   if (!btn) return;
   baselineMode = btn.getAttribute("data-base") as "baseline" | "prev";
   render();
+});
+
+elLangToggle.addEventListener("click", () => {
+  setLang(getLang() === "zh" ? "en" : "zh");
+  render();
+});
+
+elFitModeBtn.addEventListener("click", () => {
+  cycleFitMode();
+});
+
+elDetailZoomBtn.addEventListener("click", () => {
+  const slide = getDetailNavigationList().find((s) => s.id === selectedSlideId);
+  if (!slide) return;
+  const ver: "before" | "after" | "prev" = slide.status === "removed" ? getSlideBeforeVersion() : "after";
+  const idx = slide.status === "removed" ? getSlideBeforeIndex(slide) : slide.afterIndex;
+  void fetchSlideImage(idx, ver, "lossless").then((res) => {
+    if (res) openLightbox(`${slide.id} · ${slide.title}`, res.uri);
+  });
+});
+
+elFilmToggle.addEventListener("click", () => {
+  filmCollapsed = !filmCollapsed;
+  const slide = getDetailNavigationList().find((s) => s.id === selectedSlideId);
+  if (slide) renderFilmstrip(slide);
 });
 
 function renderDeckCandidateList(container: HTMLElement, items: DeckCandidate[], emptyText: string): void {
@@ -1392,15 +1605,15 @@ async function refreshAvailableDecks(): Promise<void> {
     renderDeckCandidateList(
       elWorkspaceDeckList,
       Array.isArray(sc.workspaceDecks) ? sc.workspaceDecks : [],
-      "当前目录未发现 .pptx（可直接在上方粘贴完整路径打开）",
+      t("noWorkspaceDecks"),
     );
     renderDeckCandidateList(
       elRecentDeckList,
       Array.isArray(sc.recentDecks) ? sc.recentDecks : [],
-      "暂无最近打开记录",
+      t("noRecentDecks"),
     );
   } catch (err) {
-    elDeckPickerMsg.textContent = `获取文稿列表失败：${err instanceof Error ? err.message : String(err)}`;
+    elDeckPickerMsg.textContent = `${t("listDecksFail")}${err instanceof Error ? err.message : String(err)}`;
     elDeckPickerMsg.classList.remove("hidden");
   }
 }
@@ -1448,7 +1661,7 @@ async function loadDeckFromPicker(rawPath: string): Promise<void> {
   const cleaned = rawPath.trim().replace(/^["']+|["']+$/g, "");
   if (!cleaned) return;
   elDeckPickerMsg.classList.add("hidden");
-  elDeckMeta.textContent = "正在加载演示文稿…";
+  elDeckMeta.textContent = t("loadingDeck");
   try {
     const res = await app.callServerTool({
       name: "load_deck",
@@ -1456,7 +1669,7 @@ async function loadDeckFromPicker(rawPath: string): Promise<void> {
     });
     const sc = (res.structuredContent ?? {}) as WorkbenchPayload | undefined;
     if (!sc || sc.mode === "empty") {
-      elDeckPickerMsg.textContent = "未能加载该 .pptx，请检查路径是否存在。";
+      elDeckPickerMsg.textContent = t("loadDeckNotFound");
       elDeckPickerMsg.classList.remove("hidden");
       updateTopbarControls();
       return;
@@ -1464,7 +1677,7 @@ async function loadDeckFromPicker(rawPath: string): Promise<void> {
     elDeckPathInput.value = "";
     applyIncomingPayload(sc);
   } catch (err) {
-    elDeckPickerMsg.textContent = `打开失败：${err instanceof Error ? err.message : String(err)}`;
+    elDeckPickerMsg.textContent = `${t("loadDeckFail")}${err instanceof Error ? err.message : String(err)}`;
     elDeckPickerMsg.classList.remove("hidden");
     updateTopbarControls();
   }
@@ -1512,26 +1725,6 @@ elBackGrid.addEventListener("click", () => {
   render();
 });
 
-elPrevSlide.addEventListener("click", () => {
-  const list = getDetailNavigationList();
-  const idx = list.findIndex((s) => s.id === selectedSlideId);
-  if (idx > 0) {
-    resetAnnEditor();
-    selectedSlideId = list[idx - 1].id;
-    renderDetailView();
-  }
-});
-
-elNextSlide.addEventListener("click", () => {
-  const list = getDetailNavigationList();
-  const idx = list.findIndex((s) => s.id === selectedSlideId);
-  if (idx >= 0 && idx < list.length - 1) {
-    resetAnnEditor();
-    selectedSlideId = list[idx + 1].id;
-    renderDetailView();
-  }
-});
-
 elAnnotateBtn.addEventListener("click", () => {
   annotating = !annotating;
   elAnnotateBtn.classList.toggle("pin-active", annotating);
@@ -1574,6 +1767,8 @@ elAnnSave.addEventListener("click", () => {
 
 elAnnCancel.addEventListener("click", () => {
   resetAnnEditor();
+  const slide = getDetailNavigationList().find((s) => s.id === selectedSlideId);
+  if (slide) renderAnnotationTray(slide);
 });
 
 elAnnInput.addEventListener("keydown", (ev) => {
@@ -1582,6 +1777,8 @@ elAnnInput.addEventListener("keydown", (ev) => {
     void saveDraftOrEdit();
   } else if (ev.key === "Escape") {
     resetAnnEditor();
+    const slide = getDetailNavigationList().find((s) => s.id === selectedSlideId);
+    if (slide) renderAnnotationTray(slide);
   }
 });
 
@@ -1595,15 +1792,28 @@ elLightbox.addEventListener("click", (ev) => {
 });
 
 document.addEventListener("keydown", (ev) => {
-  if (document.activeElement === elAnnInput) return;
+  if (document.activeElement === elAnnInput || document.activeElement === elDeckPathInput) return;
   if (ev.key === "Escape") {
-    elLightbox.classList.remove("open");
+    if (elLightbox.classList.contains("open")) {
+      elLightbox.classList.remove("open");
+    } else if (pickerOpen) {
+      pickerOpen = false;
+      updateTopbarControls();
+    }
     return;
   }
   if (viewMode !== "detail") return;
-  if (ev.key === "ArrowLeft") elPrevSlide.click();
-  else if (ev.key === "ArrowRight") elNextSlide.click();
-  else if (ev.key === " " && compareMode === "flash") {
+  const list = getDetailNavigationList();
+  const idx = list.findIndex((s) => s.id === selectedSlideId);
+  if (ev.key === "ArrowLeft" && idx > 0) {
+    resetAnnEditor();
+    selectedSlideId = list[idx - 1].id;
+    renderDetailView();
+  } else if (ev.key === "ArrowRight" && idx >= 0 && idx < list.length - 1) {
+    resetAnnEditor();
+    selectedSlideId = list[idx + 1].id;
+    renderDetailView();
+  } else if (ev.key === " " && compareMode === "flash") {
     ev.preventDefault();
     flashShowBefore = !flashShowBefore;
     renderDetailView();
@@ -1612,11 +1822,11 @@ document.addEventListener("keydown", (ev) => {
 
 // Register MCP App handlers BEFORE connect()
 app.ontoolinput = () => {
-  elDeckMeta.textContent = "正在渲染与对齐演示文稿…";
+  elDeckMeta.textContent = t("renderingDeck");
 };
 
 app.ontoolcancelled = () => {
-  elDeckMeta.textContent = "已取消当前操作";
+  elDeckMeta.textContent = t("cancelledOp");
 };
 
 app.ontoolresult = (result) => {
@@ -1684,6 +1894,8 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", stopLiveSyncLoop);
 
 async function init(): Promise<void> {
+  initLang();
+  syncStaticLocaleLabels();
   await app.connect();
   applyHostContext(app.getHostContext());
   updateTopbarControls();

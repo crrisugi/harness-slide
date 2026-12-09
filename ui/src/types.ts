@@ -2,6 +2,7 @@ export type ShapeKind = "text" | "placeholder" | "table" | "chart" | "picture" |
 export type ChangeCategory = "moved" | "resized" | "text_edited" | "style_changed" | "added" | "removed";
 export type AnnotationStatus = "open" | "addressed" | "resolved";
 export type CompareMode = "stack" | "flash" | "slider" | "heatmap";
+export type FitMode = "fit-width" | "fit-page" | "actual";
 
 export interface DeckCandidate {
   deckName: string;

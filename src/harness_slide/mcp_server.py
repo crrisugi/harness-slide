@@ -97,6 +97,7 @@ class _ServerRuntime:
         self._image_cache: OrderedDict[tuple[str, int, int, str], tuple[str, dict[str, int]]] = OrderedDict()
         self._shapes_cache: OrderedDict[str, dict[str, list[dict[str, Any]]]] = OrderedDict()
         self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
+        self._last_pane_seen: float = 0.0
 
     @staticmethod
     def _resolve_initial_data_dir() -> Path:
@@ -117,6 +118,7 @@ class _ServerRuntime:
         p.mkdir(parents=True, exist_ok=True)
         with self._lock:
             self._data_dir = p
+            self._last_pane_seen = 0.0
 
     @property
     def registry_path(self) -> Path:
@@ -168,6 +170,18 @@ class _ServerRuntime:
     def remove_waiter(self, waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event]) -> None:
         with self._lock:
             self._waiters.discard(waiter)
+
+    def mark_pane_active(self) -> None:
+        with self._lock:
+            self._last_pane_seen = time.monotonic()
+
+    def is_pane_connected(self, ttl_sec: float = 30.0) -> bool:
+        with self._lock:
+            if self._waiters:
+                return True
+            if self._last_pane_seen > 0.0 and (time.monotonic() - self._last_pane_seen) <= ttl_sec:
+                return True
+            return False
 
     def register_deck(
         self,
@@ -306,6 +320,25 @@ def _clean_pptx_path(pptx_path: str | None) -> str | None:
         return None
     cleaned = pptx_path.strip().strip('"').strip("'").strip()
     return cleaned or None
+
+
+def _detect_host_open_hint(ctx: Context | None) -> tuple[str | None, str | None]:
+    """Identify supported hosts (Antigravity / Codex only) from MCP clientInfo."""
+    if ctx is None:
+        return None, None
+    try:
+        session = getattr(ctx, "session", None)
+        params = getattr(session, "client_params", None)
+        client_info = getattr(params, "clientInfo", None)
+        raw_name = str(getattr(client_info, "name", "") or "").lower()
+    except Exception:
+        return None, None
+
+    if "antigravity" in raw_name:
+        return "antigravity", "Open Slide Review from the Antigravity side pane (Plugins -> Slide Review)."
+    if "codex" in raw_name:
+        return "codex", "Open Slide Review from the Codex right panel (+ New tab -> More tools -> Slide Review)."
+    return None, None
 
 
 def _derive_deck_key(pptx_path: Path, state_dir: Path, before_path: Path | None = None) -> str:
@@ -683,6 +716,7 @@ async def open_workbench(
     enable_lint: bool = True,
     backend: BackendChoice = "auto",
 ) -> CallToolResult:
+    _RUNTIME.mark_pane_active()
     return await anyio.to_thread.run_sync(
         functools.partial(
             _open_workbench_sync,
@@ -721,8 +755,9 @@ async def publish_slides(
     ignore_footer: bool = False,
     enable_lint: bool = True,
     backend: BackendChoice = "auto",
+    ctx: Context | None = None,
 ) -> CallToolResult:
-    return await anyio.to_thread.run_sync(
+    res = await anyio.to_thread.run_sync(
         functools.partial(
             _open_workbench_sync,
             pptx_path=pptx_path,
@@ -737,6 +772,17 @@ async def publish_slides(
             backend=backend,
         )
     )
+    pane_connected = _RUNTIME.is_pane_connected()
+    if isinstance(res.structuredContent, dict):
+        res.structuredContent["paneConnected"] = pane_connected
+    if not pane_connected:
+        _, open_hint = _detect_host_open_hint(ctx)
+        if open_hint:
+            if isinstance(res.structuredContent, dict):
+                res.structuredContent["openHint"] = open_hint
+            if res.content and isinstance(res.content[0], TextContent):
+                res.content[0].text = f"{res.content[0].text} Side pane not open yet — {open_hint}"
+    return res
 
 
 @mcp.tool(
@@ -749,6 +795,7 @@ async def wait_for_deck_update(
     since_revision: int = 0,
     timeout_sec: float = 20.0,
 ) -> CallToolResult:
+    _RUNTIME.mark_pane_active()
     timeout = max(0.05, min(float(timeout_sec), 25.0))
     cur_rev = _RUNTIME.get_revision()
     if cur_rev > since_revision:
@@ -1185,6 +1232,7 @@ async def get_slide_image(
     version: Literal["before", "after", "prev"] = "after",
     quality_tier: Literal["lossless", "thumb"] = "lossless",
 ) -> CallToolResult:
+    _RUNTIME.mark_pane_active()
     return await anyio.to_thread.run_sync(
         functools.partial(
             _get_slide_image_sync,
@@ -1460,6 +1508,7 @@ async def list_available_decks(
     directory: str | None = None,
     ctx: Context | None = None,
 ) -> CallToolResult:
+    _RUNTIME.mark_pane_active()
     recent = _RUNTIME.list_recent_decks()
     scan_roots: list[Path] = []
     cleaned_dir = _clean_pptx_path(directory)
@@ -1507,6 +1556,7 @@ async def list_available_decks(
     meta=APP_ONLY_META,
 )
 async def load_deck(pptx_path: str) -> CallToolResult:
+    _RUNTIME.mark_pane_active()
     return await anyio.to_thread.run_sync(
         functools.partial(_open_workbench_sync, pptx_path=pptx_path, publish=False)
     )

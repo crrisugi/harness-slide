@@ -88,6 +88,7 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         assert "detail-lint" not in rc.content
         assert "lint-badge" not in rc.content
         assert "lint-drawer" not in rc.content
+        assert "filmstrip-bar" in rc.content
         assert "@container" in rc.content
         assert "确认打回" in rc.content or "\\u786e\\u8ba4\\u6253\\u56de" in rc.content.lower()
         assert "wait_for_deck_update" in rc.content
@@ -131,6 +132,7 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         assert tools["open_workbench"].meta["ui"]["visibility"] == ["app"]
         assert tools["open_workbench"].meta["ui"]["resourceUri"] == mcp_server.APP_URI
         assert "ctx" not in tools["list_available_decks"].inputSchema.get("properties", {})
+        assert "ctx" not in tools["publish_slides"].inputSchema.get("properties", {})
 
         assert tools["publish_slides"].meta["ui"]["visibility"] == ["model"]
         assert "resourceUri" not in tools["publish_slides"].meta["ui"]
@@ -531,5 +533,69 @@ def test_wait_for_deck_update_instant_long_poll(tmp_path: Path, monkeypatch):
         assert sc2["changed"] is True
         assert sc2["revision"] > rev1
         assert sc2["payload"]["annotations"][0]["status"] == "addressed"
+
+    asyncio.run(_run())
+
+
+def test_publish_slides_host_aware_open_hint(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    mcp_server._RUNTIME.set_data_dir(tmp_path / "mcp_data_hint")
+    monkeypatch.setattr(mcp_server._RUNTIME, "get_warm_renderer", lambda backend="auto": _MockMCPRenderer())
+
+    def _fake_ctx(client_name: str):
+        return SimpleNamespace(
+            session=SimpleNamespace(
+                client_params=SimpleNamespace(
+                    clientInfo=SimpleNamespace(name=client_name),
+                )
+            )
+        )
+
+    async def _run():
+        deck = _build_deck(tmp_path / "hint_demo.pptx", "Host hint deck")
+        state_dir = tmp_path / "hint_state"
+
+        # 1. Disconnected pane on Antigravity -> returns Antigravity-specific openHint
+        res_ag = await mcp_server.publish_slides(
+            pptx_path=str(deck),
+            state_dir=str(state_dir),
+            ctx=_fake_ctx("antigravity"),
+        )
+        assert res_ag.structuredContent["paneConnected"] is False
+        assert "Antigravity" in res_ag.structuredContent["openHint"]
+        assert "Plugins -> Slide Review" in res_ag.structuredContent["openHint"]
+        assert "Antigravity" in res_ag.content[0].text
+
+        # 2. Disconnected pane on Codex -> returns Codex-specific openHint
+        res_cx = await mcp_server.publish_slides(
+            pptx_path=str(deck),
+            state_dir=str(state_dir),
+            ctx=_fake_ctx("codex-desktop"),
+        )
+        assert res_cx.structuredContent["paneConnected"] is False
+        assert "Codex" in res_cx.structuredContent["openHint"]
+        assert "More tools -> Slide Review" in res_cx.structuredContent["openHint"]
+
+        # 3. Unknown host -> no openHint added
+        res_unk = await mcp_server.publish_slides(
+            pptx_path=str(deck),
+            state_dir=str(state_dir),
+            ctx=_fake_ctx("some-other-client"),
+        )
+        assert res_unk.structuredContent["paneConnected"] is False
+        assert "openHint" not in res_unk.structuredContent
+
+        # 4. Once pane connects (e.g. open_workbench / wait_for_deck_update), publish_slides stays quiet
+        await mcp_server.open_workbench()
+        res_conn = await mcp_server.publish_slides(
+            pptx_path=str(deck),
+            state_dir=str(state_dir),
+            publish=True,
+            ctx=_fake_ctx("codex-desktop"),
+        )
+        assert res_conn.structuredContent["paneConnected"] is True
+        assert "openHint" not in res_conn.structuredContent
+        assert "Side pane not open yet" not in res_conn.content[0].text
 
     asyncio.run(_run())

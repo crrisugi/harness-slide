@@ -8,67 +8,89 @@
 </head>
 <body>
 
-<header class="topbar">
-  <div class="topbar-group">
-    <div class="seg" id="view-switch">
-      <button type="button" data-view="grid" class="active">鸟瞰</button>
-      <button type="button" data-view="detail">精审</button>
-    </div>
-    <button type="button" class="toggle-btn deck-switcher-btn" id="btn-deck-switcher" title="打开或切换本地 .pptx 文稿">
-      📂 <span class="deck-meta" id="deck-meta">选择演示文稿</span> <span class="caret">▾</span>
+<header class="topbar" id="topbar">
+  <div class="topbar-group topbar-left" id="topbar-grid-left">
+    <button type="button" class="hs-pill deck-switcher-btn" id="btn-deck-switcher" title="打开或切换本地 .pptx 文稿">
+      <svg class="hs-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+      <span class="deck-meta" id="deck-meta">选择演示文稿</span>
+      <svg class="hs-ico caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
     </button>
-  </div>
 
-  <div class="topbar-group">
-    <button type="button" class="toggle-btn hidden" id="btn-only-changed">
-      仅看改动 <span class="pill-count" id="changed-count">0</span>
-    </button>
-    <div class="seg hidden" id="baseline-switch">
-      <button type="button" data-base="baseline" class="active">vs 初版</button>
-      <button type="button" data-base="prev">vs 上一轮</button>
-    </div>
-    <div class="seg" id="col-switch" title="鸟瞰每行列数">
+    <div class="hs-well" id="col-switch">
       <button type="button" data-cols="2" class="active">2列</button>
       <button type="button" data-cols="3">3列</button>
       <button type="button" data-cols="4">4列</button>
     </div>
-    <button type="button" class="accept-btn hidden" id="btn-accept-addressed" title="确认所有 AI 已修改项验收通过">
-      ✓ 确认全部通过 <span class="pill-count" id="addressed-notes-count">0</span>
-    </button>
-    <button type="button" class="submit-btn hidden" id="btn-submit-notes" title="将待修改批注发送给 AI 执行修改">
-      🚀 提交批注修改 <span class="pill-count" id="open-notes-count">0</span>
-    </button>
-  </div>
-</header>
 
-<section class="deck-picker hidden" id="deck-picker">
-  <div class="deck-picker-row">
-    <input type="text" id="deck-path-input" placeholder="粘贴本地 .pptx 文件完整路径（自动去除引号）…" />
-    <button type="button" class="icon-btn primary" id="btn-load-path">打开</button>
-    <button type="button" class="icon-btn" id="btn-refresh-decks" title="刷新列表">↻</button>
-    <button type="button" class="icon-btn" id="btn-close-picker" title="收起">✕</button>
+    <button type="button" class="hs-pill hs-filter-pill hidden" id="btn-only-changed">
+      <span id="only-changed-label">仅改动</span>
+      <span class="pill-count" id="changed-count">0</span>
+    </button>
   </div>
-  <div class="deck-picker-msg hidden" id="deck-picker-msg"></div>
-  <div class="deck-picker-cols">
-    <div class="deck-picker-col">
-      <div class="deck-picker-heading">当前目录 / 工作区 .pptx</div>
-      <div class="deck-picker-list" id="workspace-deck-list"></div>
-    </div>
-    <div class="deck-picker-col">
-      <div class="deck-picker-heading">最近打开</div>
-      <div class="deck-picker-list" id="recent-deck-list"></div>
-    </div>
+
+  <div class="topbar-group topbar-left hidden" id="topbar-detail-left">
+    <button type="button" class="hs-pill hs-back-pill" id="btn-back-grid">
+      <svg class="hs-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
+      <span id="back-label">鸟瞰</span>
+    </button>
+    <span class="detail-num" id="detail-num"></span>
+    <span class="detail-title" id="detail-title"></span>
+    <span class="detail-status-pill hidden" id="detail-badge"></span>
   </div>
-</section>
+
+  <div class="topbar-group topbar-right">
+    <button type="button" class="hs-pill hidden" id="btn-annotate-mode">
+      <svg class="hs-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      <span id="annotate-label">批注</span>
+      <span class="pill-count" id="slide-ann-count">0</span>
+    </button>
+
+    <button type="button" class="hs-pill hs-accept-pill hidden" id="btn-accept-addressed">
+      <svg class="hs-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+      <span id="accept-all-label">确认全部</span>
+      <span class="pill-count" id="addressed-notes-count">0</span>
+    </button>
+
+    <button type="button" class="hs-cta hidden" id="btn-submit-notes">
+      <svg class="hs-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+      <span id="submit-label">提交</span>
+      <span class="pill-count" id="open-notes-count">0</span>
+    </button>
+
+    <button type="button" class="hs-ghost-text" id="btn-lang-toggle" title="中文 / English">EN</button>
+  </div>
+
+  <section class="deck-picker hidden" id="deck-picker">
+    <div class="deck-picker-row">
+      <input type="text" id="deck-path-input" placeholder="粘贴本地 .pptx 文件完整路径（自动去除引号）…" />
+      <button type="button" class="hs-cta hs-btn-sm" id="btn-load-path">打开</button>
+      <button type="button" class="hs-ghost-circle" id="btn-refresh-decks" title="刷新列表">
+        <svg class="hs-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+      <button type="button" class="hs-ghost-circle" id="btn-close-picker" title="收起">
+        <svg class="hs-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="deck-picker-msg hidden" id="deck-picker-msg"></div>
+    <div class="deck-picker-cols">
+      <div class="deck-picker-col">
+        <div class="deck-picker-heading" id="workspace-heading">当前目录 / 工作区 .pptx</div>
+        <div class="deck-picker-list" id="workspace-deck-list"></div>
+      </div>
+      <div class="deck-picker-col">
+        <div class="deck-picker-heading" id="recent-heading">最近打开</div>
+        <div class="deck-picker-list" id="recent-deck-list"></div>
+      </div>
+    </div>
+  </section>
+</header>
 
 <div class="banner-warn hidden" id="external-warn"></div>
 <div class="banner-warn hidden" id="font-warn"></div>
 
 <main class="main">
-  <section id="grid-view">
-    <div class="empty-state" id="empty-state">
-      点击上方列表中的 <code>.pptx</code> 直接审阅批注，或在上方粘贴本地 <code>.pptx</code> 路径打开（也可直接在对话中让 AI 生成或打开文稿）。
-    </div>
+  <section id="grid-view" class="grid-scroll hs-scroll">
+    <div class="empty-state" id="empty-state"></div>
     <div class="contact-grid" id="contact-grid"></div>
     <details class="removed-section hidden" id="removed-section">
       <summary id="removed-summary">已删除页面 (0)</summary>
@@ -77,46 +99,63 @@
   </section>
 
   <section id="detail-view" class="detail-wrap hidden">
-    <div class="detail-bar">
+    <div class="detail-subbar hidden" id="detail-subbar">
       <div class="nav-cluster">
-        <button type="button" class="icon-btn" id="btn-back-grid">← 返回鸟瞰</button>
-        <button type="button" class="icon-btn" id="btn-prev-slide" title="上一页 (←)">◀</button>
-        <button type="button" class="icon-btn" id="btn-next-slide" title="下一页 (→)">▶</button>
-        <span class="detail-title" id="detail-title"></span>
-        <span class="detail-meta-pill" id="detail-badge"></span>
-        <span class="detail-meta-pill hidden" id="detail-cats"></span>
+        <div class="hs-well" id="cmp-switch">
+          <button type="button" data-cmp="flash" class="active">闪切</button>
+          <button type="button" data-cmp="slider">卷帘</button>
+          <button type="button" data-cmp="stack">并排</button>
+          <button type="button" data-cmp="heatmap">差异</button>
+        </div>
       </div>
 
       <div class="nav-cluster">
-        <button type="button" class="toggle-btn" id="btn-annotate-mode" title="开启 OOXML 元素智能吸附与框选批注">
-          ✎ 批注 <span class="pill-count" id="slide-ann-count">0</span>
-        </button>
-        <div class="seg" id="cmp-switch">
-          <button type="button" data-cmp="stack" class="active">并排</button>
-          <button type="button" data-cmp="flash">闪切</button>
-          <button type="button" data-cmp="slider">卷帘</button>
-          <button type="button" data-cmp="heatmap">差异高亮</button>
+        <div class="hs-well hidden" id="baseline-switch">
+          <button type="button" data-base="baseline" class="active">vs 初版</button>
+          <button type="button" data-base="prev">vs 上轮</button>
         </div>
+        <button type="button" class="hs-pill hs-fit-pill" id="btn-fit-mode">
+          <svg class="hs-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>
+          <span id="fit-mode-label">适应宽度</span>
+        </button>
+        <button type="button" class="hs-ghost-circle" id="btn-detail-zoom" title="1:1">
+          <svg class="hs-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>
+        </button>
       </div>
     </div>
 
     <div class="subbar hidden" id="heatmap-controls">
-      <label>容差 <input type="range" id="hm-tol" min="0" max="30" value="6" /> <span id="hm-tol-val">6</span></label>
-      <label>高亮强度 <input type="range" id="hm-alpha" min="20" max="100" value="80" /> <span id="hm-alpha-val">80%</span></label>
+      <label><span id="hm-tol-label">容差</span> <input type="range" id="hm-tol" min="0" max="30" value="6" /> <span id="hm-tol-val">6</span></label>
+      <label><span id="hm-alpha-label">强度</span> <input type="range" id="hm-alpha" min="20" max="100" value="80" /> <span id="hm-alpha-val">80%</span></label>
       <span class="hm-engine-pill" id="hm-engine">GPU</span>
     </div>
 
-    <div class="stage-card" id="stage-card"></div>
+    <div class="detail-scroll hs-scroll" id="detail-scroll">
+      <div class="stage-card" id="stage-card"></div>
 
-    <div class="ann-tray hidden" id="ann-tray">
-      <div class="ann-editor hidden" id="ann-editor">
-        <span class="ann-target-chip" id="ann-draft-target">坐标</span>
-        <input type="text" id="ann-input" placeholder="输入修改意见，回车保存到 annotations.json…" />
-        <button type="button" class="icon-btn primary" id="ann-save-btn">保存</button>
-        <button type="button" class="icon-btn" id="ann-cancel-btn">取消</button>
+      <div class="ann-tray hidden" id="ann-tray">
+        <div class="ann-head">
+          <span id="ann-head-label">本页批注</span>
+          <span class="ann-head-count" id="ann-head-count">0</span>
+        </div>
+        <div class="ann-editor hidden" id="ann-editor">
+          <span class="ann-target-chip" id="ann-draft-target">坐标</span>
+          <input type="text" id="ann-input" placeholder="输入修改意见，回车保存…" />
+          <button type="button" class="hs-cta hs-btn-xs" id="ann-save-btn">保存</button>
+          <button type="button" class="hs-pill hs-btn-xs" id="ann-cancel-btn">取消</button>
+        </div>
+        <div class="ann-empty-hint hidden" id="ann-empty-hint"></div>
+        <div id="ann-list" class="ann-list"></div>
       </div>
-      <div id="ann-list" class="ann-list"></div>
     </div>
+
+    <footer class="filmstrip-bar" id="filmstrip-bar">
+      <button type="button" class="filmstrip-toggle" id="btn-film-toggle" title="收起胶片条">
+        <svg class="hs-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <div class="filmstrip-list hs-no-sb" id="filmstrip-list"></div>
+      <span class="filmstrip-collapsed-meta hidden" id="filmstrip-collapsed-label"></span>
+    </footer>
   </section>
 </main>
 
@@ -124,8 +163,8 @@
   <div class="lightbox-bar">
     <span id="lb-title">1:1 高清精审</span>
     <div class="topbar-group">
-      <button type="button" class="zoom-trigger" id="lb-toggle-1to1">1:1 原图</button>
-      <button type="button" class="zoom-trigger" id="lb-close">关闭 (Esc)</button>
+      <button type="button" class="hs-pill hs-btn-xs lb-btn" id="lb-toggle-1to1">1:1 原图</button>
+      <button type="button" class="hs-pill hs-btn-xs lb-btn" id="lb-close">关闭 (Esc)</button>
     </div>
   </div>
   <div class="lightbox-img-wrap" id="lb-img-wrap">
