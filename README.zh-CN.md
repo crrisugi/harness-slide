@@ -1,8 +1,8 @@
 <div align="center">
-  <img src="assets/logo.svg" alt="harness-slide logo" width="64" height="64" />
+  <img src="assets/logo.svg" alt="harness-slide logo" width="60" height="60" />
   <h1>harness-slide</h1>
-  <p><strong>别再让 AI 盲改 PPT 了。</strong></p>
-  <p>原生 Office / LibreOffice 保真出图、像素级零漂移守护、静态排版体检，以及驻留 IDE 侧边栏的 MCP App 可视化审片工作台。</p>
+  <p><strong>专为 AI Agent Harness 打造的 `.pptx` 视觉审片、零漂移回归与 OOXML 锚定反馈层。</strong></p>
+  <p>真机 Office / LibreOffice 保真出图、像素级防误伤校验、确定性排版体检，以及驻留 IDE 侧边栏的原生 MCP App 工作台。</p>
 
   <p>
     <a href="https://github.com/crrisugi/harness-slide/actions/workflows/ci.yml"><img src="https://github.com/crrisugi/harness-slide/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -13,36 +13,32 @@
   <p><a href="README.md">English</a> · <strong>简体中文</strong></p>
 </div>
 
----
-
-代码和 Markdown 天生有清晰的 Diff 与单元测试，但 `.pptx` 不是——它是打包的 OOXML 二进制文件，脚本哪怕只微调几行，都可能悄悄把文本框撑破、让未改动页面顺带串行，甚至把你在 PowerPoint 里刚手动修好的页面覆盖洗白。
-
-`harness-slide` 可以接入**任何 PPT 工作流**——无论你的文稿来自 PowerPoint / WPS 手工编辑、`python-pptx`、`pptxgenjs` 还是各种生成类 Skill——并把**机器静默自检**与**人类视觉审片**彻底分开：
-
-| 使用形态 | 适用场景 | 你能获得什么 | 上手方式 |
-| :--- | :--- | :--- | :--- |
-| **MCP App 插件** | GUI Agent 宿主（Antigravity、Cursor、VS Code、Claude Desktop） | 侧边栏审片看板（`aux_pane`）：四模式对比、热力图与指哪打哪批注 | 软链至插件目录，或配置 `harness-slide-mcp` |
-| **Agent Skill** | 多轮改稿与版本对照工作流 | 规范化协同：冻结基线、静默自检、手改防覆盖拦截 | `npx skills add crrisugi/harness-slide` |
-| **独立 CLI 与 CI** | 本地自动化校验、脚本与 GitHub Actions | 阅读流台账提取、静态排版审计、语义 Diff 与零漂移退出码 | `uv tool install git+https://github.com/crrisugi/harness-slide.git` |
+<p align="center">
+  <img src="assets/hero_workbench.png" alt="harness-slide 在 AI Agent Harness 中运行效果：左侧 Agent 对话与右侧侧边栏审片工作台实时联动" width="100%" />
+</p>
 
 ---
 
-## 一屏速览：底层静默算清，侧边栏直观拍板
+## 解决什么问题？
 
-1. **真机 Office / LibreOffice 保真渲染，绝不锁死原文件**：每次导图前都会先将 `.pptx` 毫秒级拷贝至独立临时副本，你在 PowerPoint / WPS 里开着文件也能照常验证；同时可通过 `doctor` 提前扫描缺失字体，防患行距折行漂移。
-2. **AI 先在后台默默自检，没把握前不打扰你**：中间改稿循环只在后台跑像素级 Diff 与静态排版体检，绝不频刷你的审片画面；如果你在轮次之间亲手进 PowerPoint 调过版式，动前检查会立刻停下来汇报手改清单，防止旧脚本覆盖你的心血。
-3. **留在 IDE 里四模式审片，智能吸附批注一键回流**：侧边栏工作台支持无损 WebP 清晰看小字与公式，提供 **并排 | 闪切 | 卷帘(⇄/⇅) | WebGL2 差异热力图** 四种直观模式；鼠标悬停直接吸附 OOXML 真实元素写批注并一键回传给 AI——而**最终 `resolved` 销账权永远属于你**。
-4. **与生成方式完全解耦**：保留你顺手的生成脚本、企业模板或手工工作流。`harness-slide` 不注入运行时钩子，不碰原生 `.pptx` 批注，也不做危险的网页反向改写。
+代码和 Markdown 天生就有 Diff 与单元测试，而 `.pptx` 是打包的 OOXML 二进制容器——AI 改几行生成脚本，就可能悄悄把文本框撑破、让未改动页面串行，甚至把你在 PowerPoint 里刚手动微调好的版面直接覆盖洗白。
 
-![harness-slide 工作台效果概览](assets/workbench_showcase.svg)
+`harness-slide` 嵌入到图形界面 AI Agent Harness（Antigravity、Cursor、VS Code、Claude Desktop、Claude Code、Codex）中，把**后台机器自检**与**人类侧边栏审片**拆成两条互不打扰的闭环：
+
+- **后台静默自检闭环（Agent 视角）**
+  动手改稿前，先通过 `check_pre_edit_status` 检查未处理批注并拦截磁盘上的外部手改；多轮迭代微调期间，调用 `verify_slides` 在后台完成 `Pillow` C 算子像素 Diff、分栏阅读流文本/表格/备注比对与静态排版体检，收敛前绝不频繁刷屏打断审片。
+- **侧边栏可视化审片工作台（人类视角，`aux_pane`）**
+  收敛后在原生 `SEP-1865` 侧边栏中按需拉取**无损 WebP** 高清帧，提供 **并排（Stack）| 闪切（Flash）| 卷帘（Curtain ⇄/⇅）| 前端 WebGL2 差异热力图（Heatmap）** 四种对比模式；悬停即可智能吸附 OOXML 真实图形写批注并一键回传给对话中的 Agent——而**最终 `resolved` 销账权始终只属于人类审阅者**。
+
+工具与 PPT 生成方式彻底解耦：无论是人工 PowerPoint / WPS 手搓、`python-pptx`、`pptxgenjs` 还是任意生成 Skill，都可直接接入。所有导图均先毫秒拷贝至独立临时副本确保原文件 0 锁死，Windows 自动调用原生 PowerPoint/WPS COM 热机，macOS / Linux 调用隔离配置的无状态 LibreOffice + `pypdfium2`。
 
 ---
 
-## 30 秒快速上手
+## 快速安装
 
-### 方式一：作为 MCP App 插件接入（推荐用于图形界面宿主）
+### 1. 作为 MCP App 插件接入（Antigravity / Cursor / VS Code / Claude Desktop）
 
-先克隆本仓库，再软链到宿主的插件目录（以 Antigravity / Gemini 为例）：
+克隆本仓库后软链至宿主的插件目录（以 Antigravity / Gemini 为例）：
 
 ```bash
 git clone https://github.com/crrisugi/harness-slide.git
@@ -57,7 +53,7 @@ git clone https://github.com/crrisugi/harness-slide.git
   New-Item -ItemType Junction -Path "$HOME\.gemini\config\plugins\harness-slide" -Target "$PWD\harness-slide"
   ```
 
-在其他支持 MCP Apps 的宿主（Cursor、Claude Desktop、VS Code 等）中，可直接配置启动 `harness-slide-mcp`：
+在其他支持 MCP Apps 的客户端中，直接配置启动 `harness-slide-mcp`：
 
 ```json
 {
@@ -70,55 +66,19 @@ git clone https://github.com/crrisugi/harness-slide.git
 }
 ```
 
-接入后，直接在对话中用自然语言下达指令即可：
-
-```text
-在侧边栏打开 ./q3_deck.pptx 的审片工作台，并标出所有排版隐患。
-先给 ./q3_deck.pptx 冻结初版基线，只更新第 4 页数据，并校验其余页面零漂移。
-重新运行构建脚本前，先检查是否有未处理的审片批注或外部手改。
-```
-
-### 方式二：单独安装 Agent Skill 或 CLI
+### 2. 安装 Agent Skill 与独立 CLI
 
 ```bash
-# 安装 Agent 审片标准工作流（适配 Antigravity、Claude Code、Codex 等）
+# 安装 Agent 标准审片工作流（适配 Antigravity、Claude Code、Codex 等）
 npx skills add crrisugi/harness-slide
 
-# 或通过 uv 全局安装 CLI 与 MCP Server
+# 全局安装 CLI 与 MCP Server
 uv tool install git+https://github.com/crrisugi/harness-slide.git
 ```
 
-### 方式三：30 秒本地跑通自带双版本 Demo
+### 3. 环境与缺失字体诊断
 
-```bash
-git clone https://github.com/crrisugi/harness-slide.git
-cd harness-slide
-uv sync --extra dev
-
-# 生成脱敏双版本演示文稿（含插页、双栏改写、表格、备注与页码顺延）
-uv run python examples/generate_demo_pair.py ./scratch_demo
-
-# 提取自然阅读流台账 + 确定性静态排版体检（无需安装 Office）
-uv run harness-slide preview ./scratch_demo/v1.pptx -o ./scratch_demo/preview --lint --json
-
-# 执行跨版本视觉与语义对比（自动屏蔽页脚页码变化，校验非目标页零漂移）
-uv run harness-slide diff ./scratch_demo/v1.pptx ./scratch_demo/v2.pptx \
-  -o ./scratch_demo/diff --expect-only 2,3 --ignore-footer --lint --json
-```
-
----
-
-## 按能力分层的环境要求
-
-静态排版体检与 OOXML 文本提取仅依赖 Python，无需任何办公软件；高精度出图则直接调用宿主机真机引擎（不提供失真的浏览器近似草稿），并通过 `doctor` 明确提示环境就绪情况：
-
-| 能力模块 | 环境要求 | 说明 |
-| :--- | :--- | :--- |
-| **静态排版审计、文本提取与结构 Diff** | **Python >= 3.10**（推荐 `uv`） | 纯 OOXML 解析，毫秒级完成，零外部软件依赖 |
-| **Windows 高保真渲染** | **Microsoft PowerPoint** 或 **WPS 演示** | 懒启动专属 STA COM 热机、临时副本零锁、空闲 10 分钟休眠与四道防误关锁 |
-| **macOS / Linux 渲染** | **LibreOffice (`soffice`)** | 按次独立临时配置目录无状态导出 PDF + 内置 `pypdfium2` 按需栅格化 |
-
-一键检测本机可用渲染后端及指定 `.pptx` 的缺失字体风险：
+静态排版审计与 OOXML 文本提取仅需 Python（`>= 3.10`）；高精度像素出图在 Windows 依赖 PowerPoint / WPS，在 macOS / Linux 依赖 LibreOffice（`soffice`），缺少后端时会明确报错提示而绝不使用失真草稿替代。随时运行以下命令体检环境与指定文稿的缺失字体：
 
 ```bash
 harness-slide doctor path/to/deck.pptx
@@ -126,40 +86,48 @@ harness-slide doctor path/to/deck.pptx
 
 ---
 
-## 为什么选择 `harness-slide`？
+## 常用示例
 
-| 核心能力 | `harness-slide` | 纯前端 JS 查看器 (`pptxjs`, `pptxdiff`) | 单文件 Agent 技能 (`anthropics/skills`, `PPTAgent`) | PDF 视觉对比工具 (`diff-pdf`, `ooxml-cli`) |
-| :--- | :---: | :---: | :---: | :---: |
-| **真机 Office / LibreOffice 保真渲染**（临时副本零锁 + 字体体检） | ✅ | ❌ 浏览器 DOM 近似重绘 | 仅 LibreOffice | 仅 LibreOffice / PDF |
-| **跨版本页级对齐 + 变更语义标签**（`moved`, `resized`, `text_edited`, `style_changed`） | ✅ | 仅文本 / XML | ❌ | ❌ 仅按页码 1:1 对应 |
-| **像素零漂移断言 + 外部手改防护**（`--expect-only`, `--ignore-footer`） | ✅ | ❌ | ❌ | 仅全局阈值 |
-| **原生 MCP App `aux_pane` 审片**（无损 WebP、WebGL2 热力图、OOXML 吸附批注） | ✅ | 仅 JS 渲染查看 | ❌ 仅散装 JPG | ❌ |
-| **确定性静态排版 Lint**（出界、重叠、Z-order 遮挡、文本溢出） | ✅ | ❌ | 部分支持 | ❌ |
+### 在 Agent Harness 中直接对话调用
+
+```text
+在侧边栏打开 ./q3_deck.pptx 的审片工作台，并标出所有排版隐患。
+先给 ./q3_deck.pptx 冻结初版基线，调整第 3 页间距，并验证其余页面 0% 漂移。
+重新运行构建脚本前，先检查是否有未处理批注或外部 PowerPoint 手改记录。
+```
+
+### 本地演示与命令行零漂移守护
+
+```bash
+# 跑通自带脱敏双版本 Demo（含插页、表格改写与页脚页码顺延屏蔽）
+uv run python examples/generate_demo_pair.py ./scratch_demo
+uv run harness-slide diff ./scratch_demo/v1.pptx ./scratch_demo/v2.pptx \
+  -o ./scratch_demo/diff --expect-only 2,3 --ignore-footer --lint --json
+
+# 在脚本或 CI 中执行 freeze -> 外部手改检测 -> 非目标页零漂移断言
+harness-slide freeze deck.pptx --state-dir /tmp/hs_state
+harness-slide sync deck.pptx --state-dir /tmp/hs_state --check-external-edits --json
+harness-slide sync deck.pptx --state-dir /tmp/hs_state --slides 7,8 --expect-only 7,8 --lint --json
+```
 
 ---
 
-## 进阶用法：多轮 CLI 增量守护与 CI 门禁
+## 方案对比
 
-在构建脚本或自动化流水线中组合 `freeze` 与 `sync`，可确保高频迭代既不误伤非目标页，也不会冲掉人工微调：
-
-```bash
-# 1. 冻结初版基线（默认存放在系统临时目录，零污染业务仓库）
-harness-slide freeze deck.pptx --state-dir /tmp/hs_state
-
-# 2. 动前检查是否有人在外部软件里手动修改过原文件（检测到手改返回 exit code 2）
-harness-slide sync deck.pptx --state-dir /tmp/hs_state --check-external-edits --json
-
-# 3. 仅校验目标页变更及是否引入新的排版问题
-harness-slide sync deck.pptx --state-dir /tmp/hs_state \
-  --slides 7,8 --expect-only 7,8 --lint --json
-```
+| 核心能力 | `harness-slide` | 纯前端 JS 查看器 (`pptxjs`, `pptxdiff`) | 单文件 Agent 技能 (`anthropics/skills`, `PPTAgent`) | PDF 视觉对比工具 (`diff-pdf`, `ooxml-cli`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **真机 Office / LibreOffice 保真渲染**（临时副本零锁 + 字体审计） | ✅ | ❌ 浏览器 DOM 近似重绘 | 仅 LibreOffice | 仅 LibreOffice / PDF |
+| **跨版本页级对齐 + 变更语义标签**（`moved`, `resized`, `text_edited`, `style_changed`） | ✅ | 仅文本 / XML | ❌ | ❌ 仅按页码 1:1 对应 |
+| **像素零漂移断言 + 外部手改防护**（`--expect-only`, `--ignore-footer`） | ✅ | ❌ | ❌ | 仅全局阈值 |
+| **原生 MCP App `aux_pane`**（无损 WebP、WebGL2 热力图、OOXML 吸附批注） | ✅ | 仅 JS 渲染查看 | ❌ 仅散装 JPG | ❌ |
+| **确定性静态排版 Lint**（出界、重叠、Z-order 遮挡、文本溢出） | ✅ | ❌ | 部分支持 | ❌ |
 
 ---
 
 ## 命令手册与项目结构
 
 <details>
-<summary>展开查看：完整 CLI / MCP 工具表、仓库目录与开发校验命令</summary>
+<summary>展开查看：完整 CLI / MCP 工具契约、仓库目录与开发测试</summary>
 
 ### CLI 子命令（`harness-slide`）
 
@@ -185,7 +153,7 @@ harness-slide sync deck.pptx --state-dir /tmp/hs_state \
 | `get_slide_image` / `get_slide_shapes` | 仅前端 (`app`) | 按需拉取无损/缩略 WebP 图像与单页 OOXML 形状几何索引（零占用模型上下文） |
 | `save_annotation` / `delete_annotation` / `resolve_annotations` | 仅前端 (`app`) | 原子读写 `<state_dir>/annotations.json` 三态批注（`open` / `addressed` / `resolved`） |
 
-### 仓库结构与本地验证
+### 仓库结构与本地开发
 
 ```text
 harness-slide/
@@ -197,8 +165,6 @@ harness-slide/
 ├── docs/01_架构与MVP设计蓝图.md       # 架构与接口契约设计蓝图
 └── tests/                           # pytest 自动化回归套件（M1–M8）与程序化 OOXML 夹具
 ```
-
-运行测试与重建单文件前端视图：
 
 ```bash
 # 运行 Python 全量测试
