@@ -162,7 +162,6 @@ harness-slide/
 ├── src/harness_slide/               # Core Python package (CLI, MCP server, OOXML extract, align, lint, pixel_diff, render)
 ├── ui/                              # TypeScript + WebGL2 frontend compiled into templates/mcp_workbench.html
 ├── examples/generate_demo_pair.py   # Sanitized 2-version demo generator
-├── docs/01_架构与MVP设计蓝图.md       # Architecture & contract specification (Chinese)
 └── tests/                           # Pytest suite (M1–M8) + programmatic OOXML fixtures
 ```
 

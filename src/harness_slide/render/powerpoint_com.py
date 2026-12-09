@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, TimeoutError as FuturesTimeoutError
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -457,7 +457,7 @@ class _WarmCOMWorker:
             self._queue.put((jobs, width, height, fut))
         try:
             return fut.result(timeout=self.job_timeout_sec)
-        except TimeoutError as exc:
+        except (TimeoutError, FuturesTimeoutError) as exc:
             # Circuit breaker: abandon hung STA thread so the next render spins up a fresh worker
             with self._lock:
                 self._poisoned = True

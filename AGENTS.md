@@ -7,7 +7,6 @@ Speak the user's language.
 - `src/harness_slide/`: Core Python package (`cli.py`, `mcp_server.py`, `extract.py`, `align.py`, `lint.py`, `pixel_diff.py`, `state.py`, `bundle.py`, `render/`).
 - `ui/src/`: MCP App frontend source (`main.ts`, `annotations.ts`, `heatmap.ts`, `styles.css`, `index.html`, `types.ts`), compiled into `src/harness_slide/templates/mcp_workbench.html`.
 - `skills/harness-slide/SKILL.md`: End-user Agent SOP for `.pptx` review workflows. Keep development rules in `AGENTS.md` strictly separate from `SKILL.md`.
-- `docs/01_架构与MVP设计蓝图.md`: Active architecture & contract specification.
 - `tests/`: Automated pytest suite (`test_m1_*` through `test_m8_*`) and `fixtures/`.
 
 ## 核心架构不变量 (Architecture Invariants)

@@ -162,7 +162,6 @@ harness-slide/
 ├── src/harness_slide/               # Python 核心包（CLI、MCP 服务、OOXML 解析、对齐、Lint、像素对比与渲染）
 ├── ui/                              # TypeScript + WebGL2 前端源码（编译为单文件 templates/mcp_workbench.html）
 ├── examples/generate_demo_pair.py   # 脱敏双版本演示生成器
-├── docs/01_架构与MVP设计蓝图.md       # 架构与接口契约设计蓝图
 └── tests/                           # pytest 自动化回归套件（M1–M8）与程序化 OOXML 夹具
 ```
 

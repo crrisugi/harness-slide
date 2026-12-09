@@ -20,8 +20,8 @@ output/
 *.tmp
 *.log
 
-# Local-only historical notes (kept off public GitHub repo)
-docs/archive/
+# Local-only design & historical docs (kept on disk, excluded from public repo)
+docs/
 
 # OS & IDE metadata
 .DS_Store
