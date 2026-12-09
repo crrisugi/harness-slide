@@ -8,7 +8,6 @@ Speak the user's language.
 - `ui/src/`: MCP App frontend source (`main.ts`, `annotations.ts`, `heatmap.ts`, `styles.css`, `index.html`, `types.ts`), compiled into `src/harness_slide/templates/mcp_workbench.html`.
 - `skills/harness-slide/SKILL.md`: End-user Agent SOP for `.pptx` review workflows. Keep development rules in `AGENTS.md` strictly separate from `SKILL.md`.
 - `docs/01_架构与MVP设计蓝图.md`: Active architecture & contract specification.
-- `docs/archive/`: Historical retrospectives and early research (`02_*`, `03_*`). Reference only — **DO NOT** load during routine development.
 - `tests/`: Automated pytest suite (`test_m1_*` through `test_m8_*`) and `fixtures/`.
 
 ## 核心架构不变量 (Architecture Invariants)

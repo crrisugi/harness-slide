@@ -10,7 +10,7 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 authors = [
-    { name = "harness-slide contributors" },
+    { name = "crrisugi" },
 ]
 keywords = ["pptx", "powerpoint", "diff", "visual-regression", "ai-agent", "skill", "cli"]
 classifiers = [
@@ -40,6 +40,11 @@ dev = [
 [project.scripts]
 harness-slide = "harness_slide.cli:main"
 harness-slide-mcp = "harness_slide.mcp_server:main"
+
+[project.urls]
+Homepage = "https://github.com/crrisugi/harness-slide"
+Repository = "https://github.com/crrisugi/harness-slide"
+Issues = "https://github.com/crrisugi/harness-slide/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/harness_slide"]

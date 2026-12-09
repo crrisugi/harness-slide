@@ -18,9 +18,9 @@ const result = await esbuild.build({
   sourcemap: false,
 });
 
-const jsCode = result.outputFiles[0].text.replaceAll("</script>", "<\\/script>");
-const cssCode = fs.readFileSync(path.join(__dirname, "src", "styles.css"), "utf8");
-const htmlTpl = fs.readFileSync(path.join(__dirname, "src", "index.html"), "utf8");
+const jsCode = result.outputFiles[0].text.replace(/\r\n/g, "\n").replaceAll("</script>", "<\\/script>");
+const cssCode = fs.readFileSync(path.join(__dirname, "src", "styles.css"), "utf8").replace(/\r\n/g, "\n");
+const htmlTpl = fs.readFileSync(path.join(__dirname, "src", "index.html"), "utf8").replace(/\r\n/g, "\n");
 
 const finalHtml = htmlTpl
   .replace("<!-- __INLINE_CSS__ -->", () => `<style>\n${cssCode}\n</style>`)

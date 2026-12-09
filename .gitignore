@@ -12,8 +12,16 @@ build/
 
 # Runtime preview / baseline caches
 .harness-slide/
+.pytest_cache/
+_ci_demo/
 scratch/
 output/
+.coverage
+*.tmp
+*.log
+
+# Local-only historical notes (kept off public GitHub repo)
+docs/archive/
 
 # OS & IDE metadata
 .DS_Store

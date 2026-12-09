@@ -2,6 +2,9 @@
   "name": "harness-slide",
   "displayName": "Harness Slide",
   "version": "0.2.0",
+  "author": "crrisugi",
+  "homepage": "https://github.com/crrisugi/harness-slide",
+  "repository": "https://github.com/crrisugi/harness-slide",
   "description": "Fidelity .pptx preview, cross-version visual & reading-order text diff, static layout linting, external-edit guards, and an interactive MCP App side-pane review workbench.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
