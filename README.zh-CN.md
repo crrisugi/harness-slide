@@ -68,22 +68,26 @@ uv tool install git+https://github.com/crrisugi/harness-slide.git
 ```
 
 <details>
-<summary>可选：Antigravity 插件一键软链（同时加载 MCP Server 与 Skill）</summary>
+<summary>可选：Antigravity 插件集成（同时加载 MCP Server 与 Skill）</summary>
 
-根目录的 `plugin.json` 与 `mcp_config.json` 支持 Antigravity 自动发现，克隆后软链到 `~/.gemini/config/plugins/harness-slide` 即可一步启用：
+根目录的 `plugin.json` 与 `mcp_config.json` 支持 Antigravity 自动发现。最简单的方式是直接克隆到 `~/.gemini/config/plugins/harness-slide`（macOS / Linux 也可直接软链）：
 
 ```bash
-git clone https://github.com/crrisugi/harness-slide.git
+git clone https://github.com/crrisugi/harness-slide.git ~/.gemini/config/plugins/harness-slide
 ```
 
-- **macOS / Linux**：
-  ```bash
-  ln -s "$(pwd)/harness-slide" ~/.gemini/config/plugins/harness-slide
-  ```
-- **Windows (PowerShell)**：
-  ```powershell
-  New-Item -ItemType Junction -Path "$HOME\.gemini\config\plugins\harness-slide" -Target "$PWD\harness-slide"
-  ```
+若希望克隆在桌面或自定义工作目录（推荐在 Windows 下使用，因 Antigravity 会跳过 Windows Junction 联接），只需在 `~/.gemini/config/plugins.json` 中显式登记其上级目录即可：
+
+```json
+{
+  "entries": [
+    {
+      "path": "D:/projects",
+      "include_only": ["harness-slide"]
+    }
+  ]
+}
+```
 
 </details>
 

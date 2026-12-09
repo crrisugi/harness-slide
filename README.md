@@ -68,22 +68,26 @@ uv tool install git+https://github.com/crrisugi/harness-slide.git
 ```
 
 <details>
-<summary>Optional: Antigravity one-step plugin symlink (loads MCP Server + Skill together)</summary>
+<summary>Optional: Antigravity plugin setup (loads MCP Server + Skill together)</summary>
 
-Antigravity auto-discovers the root `plugin.json` and `mcp_config.json` when linked into `~/.gemini/config/plugins/harness-slide`:
+Antigravity auto-discovers the root `plugin.json` and `mcp_config.json`. Either clone directly into `~/.gemini/config/plugins/harness-slide` (or symlink on macOS / Linux):
 
 ```bash
-git clone https://github.com/crrisugi/harness-slide.git
+git clone https://github.com/crrisugi/harness-slide.git ~/.gemini/config/plugins/harness-slide
 ```
 
-- **macOS / Linux**:
-  ```bash
-  ln -s "$(pwd)/harness-slide" ~/.gemini/config/plugins/harness-slide
-  ```
-- **Windows (PowerShell)**:
-  ```powershell
-  New-Item -ItemType Junction -Path "$HOME\.gemini\config\plugins\harness-slide" -Target "$PWD\harness-slide"
-  ```
+Or keep your clone anywhere else (recommended on Windows, as Antigravity ignores Windows directory junctions) and register it in `~/.gemini/config/plugins.json`:
+
+```json
+{
+  "entries": [
+    {
+      "path": "/path/to/parent/of/harness-slide",
+      "include_only": ["harness-slide"]
+    }
+  ]
+}
+```
 
 </details>
 
