@@ -82,6 +82,7 @@ export interface ExternalEditReport {
 
 export interface WorkbenchPayload {
   schemaVersion: string;
+  revision?: number;
   mode: "preview" | "diff" | "empty";
   deckKey: string;
   stateDir: string;

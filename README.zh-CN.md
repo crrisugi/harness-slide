@@ -26,9 +26,9 @@
 `harness-slide` 嵌入到图形界面 AI Agent Harness（Antigravity、Cursor、VS Code、Claude Desktop、Claude Code、Codex）中，把**后台机器自检**与**人类侧边栏审片**拆成两条互不打扰的闭环：
 
 - **后台静默自检闭环（Agent 视角）**
-  动手改稿前，先通过 `check_pre_edit_status` 检查未处理批注并拦截磁盘上的外部手改；多轮迭代微调期间，调用 `verify_slides` 在后台完成 `Pillow` C 算子像素 Diff、分栏阅读流文本/表格/备注比对与静态排版体检，收敛前绝不频繁刷屏打断审片。
-- **侧边栏可视化审片工作台（人类视角，`aux_pane`）**
-  收敛后在原生 `SEP-1865` 侧边栏中按需拉取**无损 WebP** 高清帧，提供 **并排（Stack）| 闪切（Flash）| 卷帘（Curtain ⇄/⇅）| 前端 WebGL2 差异热力图（Heatmap）** 四种对比模式；悬停即可智能吸附 OOXML 真实图形写批注并一键回传给对话中的 Agent——而**最终 `resolved` 销账权始终只属于人类审阅者**。
+  动手改稿前，先通过 `check_pre_edit_status` 检查未处理批注并拦截磁盘上的外部手改；多轮迭代微调期间，调用 `verify_slides` 在后台完成 `Pillow` C 算子像素 Diff、分栏阅读流文本/表格/备注比对与静态排版体检，收敛前绝不频繁刷屏打断审片；收敛后由模型调用纯后台工具 `publish_slides` 推送快照更新。
+- **严格停在侧边栏，绝不弹对话中央（人类视角）**
+  `open_workbench` 设为仅侧边栏入口可见（`visibility: ["app"]`，同时声明 Antigravity `aux_pane` 与 OpenAI/Codex `thread`），从协议层保证 AI 调工具**绝不在对话中央生成内联大卡片**。在侧边栏点开一次 **Slide Review** 后，工作台通过瞬时唤醒长轮询（`wait_for_deck_update`）实时同步最新一轮，支持按需拉取**无损 WebP**、**并排 | 闪切 | 卷帘(⇄/⇅) | WebGL2 差异热力图** 四模式、点击展开静态排版告警明细，以及 OOXML 元素智能吸附批注回流——而**最终 `resolved` 销账权始终只属于人类审阅者**。
 
 工具与 PPT 生成方式彻底解耦：无论是人工 PowerPoint / WPS 手搓、`python-pptx`、`pptxgenjs` 还是任意生成 Skill，都可直接接入。所有导图均先毫秒拷贝至独立临时副本确保原文件 0 锁死，Windows 自动调用原生 PowerPoint/WPS COM 热机，macOS / Linux 调用隔离配置的无状态 LibreOffice + `pypdfium2`。
 
@@ -91,13 +91,22 @@ git clone https://github.com/crrisugi/harness-slide.git ~/.gemini/config/plugins
 
 </details>
 
-### 3. 环境与缺失字体诊断
+### 3. 打开侧边栏与触发 Skill
+
+- **每个会话在侧边栏点开一次即可保持实时同步**：
+  - **Antigravity**：点击右侧栏 **`+`** → **Slide Review**（`aux_pane`）
+  - **Codex Desktop**：右侧栏 **`New tab → More tools`** → **Slide Review**（`thread`）
+- **各宿主的 Skill 触发前缀差异**：**Antigravity / Claude Code / Gemini** 中使用 `/harness-slide`，**Codex CLI / Desktop** 中使用 `$harness-slide`。
+
+### 4. 环境、缺失字体与沙箱权限说明
 
 静态排版审计与 OOXML 文本提取仅需 Python（`>= 3.10`）；高精度像素出图在 Windows 依赖 PowerPoint / WPS，在 macOS / Linux 依赖 LibreOffice（`soffice`），缺少后端时会明确报错提示而绝不使用失真草稿替代。随时运行以下命令体检环境与指定文稿的缺失字体：
 
 ```bash
 harness-slide doctor path/to/deck.pptx
 ```
+
+> **沙箱宿主提示（如 Codex 默认沙箱）**：在启用严格沙箱的宿主下，调起 Windows 本机 PowerPoint COM 渲染或运行本地异步回环测试需要先放行本机执行权限。
 
 ---
 
@@ -134,7 +143,7 @@ harness-slide sync deck.pptx --state-dir /tmp/hs_state --slides 7,8 --expect-onl
 | **真机 Office / LibreOffice 保真渲染**（临时副本零锁 + 字体审计） | ✅ | ❌ 浏览器 DOM 近似重绘 | 仅 LibreOffice | 仅 LibreOffice / PDF |
 | **跨版本页级对齐 + 变更语义标签**（`moved`, `resized`, `text_edited`, `style_changed`） | ✅ | 仅文本 / XML | ❌ | ❌ 仅按页码 1:1 对应 |
 | **像素零漂移断言 + 外部手改防护**（`--expect-only`, `--ignore-footer`） | ✅ | ❌ | ❌ | 仅全局阈值 |
-| **原生 MCP App `aux_pane`**（无损 WebP、WebGL2 热力图、OOXML 吸附批注） | ✅ | 仅 JS 渲染查看 | ❌ 仅散装 JPG | ❌ |
+| **侧边栏 MCP App（`aux_pane` + `thread`）**（无损 WebP、WebGL2 热力图、OOXML 吸附批注） | ✅ | 仅 JS 渲染查看 | ❌ 仅散装 JPG | ❌ |
 | **确定性静态排版 Lint**（出界、重叠、Z-order 遮挡、文本溢出） | ✅ | ❌ | 部分支持 | ❌ |
 
 ---
@@ -160,10 +169,12 @@ harness-slide sync deck.pptx --state-dir /tmp/hs_state --slides 7,8 --expect-onl
 
 | 工具名 | 可见性 | 职责说明 |
 | :--- | :--- | :--- |
-| `open_workbench` | 模型 + `aux_pane` | 打开工作台（`publish=False` 自动冻结基线）、双版本对比（`before_pptx_path`）或收敛后原地热更新（`publish=True`） |
+| `publish_slides` | 仅模型 (`model`) | 零对话内联 UI：冻结初版基线（`publish=False`）、双版本对比（`before_pptx_path`）或收敛后推送更新（`publish=True`）同步至侧边栏 |
 | `verify_slides` | 仅模型 (`model`) | 后台静默执行像素/文本比对、零漂移校验与静态排版 Lint，不触碰侧边栏 |
 | `check_pre_edit_status` | 仅模型 (`model`) | 改稿前静默检查未处理（`open` / `addressed`）批注及磁盘外部手改 |
 | `resolve_review_annotations` | 仅模型 (`model`) | 将 AI 已处理批注标为 `addressed`（或重开为 `open`）；最终 `resolved` 销账权仅归人类审阅者 |
+| `open_workbench` | 仅前端 (`app`) | 侧边栏唯一 UI 入口（Antigravity `aux_pane` + OpenAI/Codex `thread`），自动恢复最近发布文稿或打开选择器 |
+| `wait_for_deck_update` | 仅前端 (`app`) | 瞬时唤醒长轮询接口：监听 `publish_slides` 或批注状态变更后秒级热更新 |
 | `list_available_decks` / `load_deck` | 仅前端 (`app`) | 侧边栏内扫描工作区与最近打开 `.pptx` 的单文件切换器 |
 | `get_slide_image` / `get_slide_shapes` | 仅前端 (`app`) | 按需拉取无损/缩略 WebP 图像与单页 OOXML 形状几何索引（零占用模型上下文） |
 | `save_annotation` / `delete_annotation` / `resolve_annotations` | 仅前端 (`app`) | 原子读写 `<state_dir>/annotations.json` 三态批注（`open` / `addressed` / `resolved`） |

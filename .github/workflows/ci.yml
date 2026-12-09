@@ -38,6 +38,11 @@ jobs:
           uv run harness-slide lint ./_ci_demo/v1.pptx --json
           uv run harness-slide preview ./_ci_demo/v1.pptx --lint --json -o ./_ci_demo/out
 
+      - name: Verify wheel build
+        run: |
+          uv build --wheel --out-dir ./_ci_dist
+          uv run python -c "import glob, zipfile; whl = glob.glob('./_ci_dist/*.whl')[0]; z = zipfile.ZipFile(whl); matches = [n for n in z.namelist() if n == 'harness_slide/templates/mcp_workbench.html']; assert len(matches) == 1, matches; print('WHEEL_OK:', whl)"
+
   ui:
     runs-on: ubuntu-latest
 

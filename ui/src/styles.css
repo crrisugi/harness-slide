@@ -403,13 +403,25 @@ button, input {
   flex: 0 0 auto;
 }
 
-.lint-badge, .detail-meta-pill.lint-pill {
+.lint-badge {
   font-size: 10.5px;
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 999px;
   white-space: nowrap;
   cursor: help;
+}
+
+.detail-meta-pill.lint-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 .lint-badge.is-warn, .detail-meta-pill.lint-pill.is-warn {
@@ -422,6 +434,65 @@ button, input {
   background: rgba(220, 38, 38, 0.14);
   border: 1px solid rgba(220, 38, 38, 0.45);
   color: var(--hs-removed);
+}
+
+.lint-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  background: var(--hs-surface);
+  border: 1px solid var(--hs-border);
+  border-radius: var(--hs-radius);
+}
+
+.lint-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--hs-surface-2);
+}
+
+.lint-sev {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.lint-item.is-warn .lint-sev {
+  background: rgba(217, 119, 6, 0.16);
+  color: var(--hs-changed);
+}
+
+.lint-item.is-error .lint-sev {
+  background: rgba(220, 38, 38, 0.16);
+  color: var(--hs-removed);
+}
+
+.lint-rule {
+  font-weight: 600;
+  color: var(--hs-text);
+}
+
+.lint-shape {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--hs-surface);
+  border: 1px solid var(--hs-border);
+  color: var(--hs-muted);
+}
+
+.lint-msg {
+  color: var(--hs-muted);
 }
 
 .card-sub {

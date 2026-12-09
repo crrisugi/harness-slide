@@ -132,6 +132,19 @@ def test_lint_rules_and_incremental_baseline_filter(tmp_path: Path):
     assert "SHAPE_OUT_OF_BOUNDS" in new_rules
     assert "TEXT_OCCLUDED" in new_rules
 
+    # High text density (>350 chars) should emit informational 'info', never 'warning'/'error'
+    dense_pptx = tmp_path / "dense.pptx"
+    prs_dense = Presentation()
+    s_dense = prs_dense.slides.add_slide(prs_dense.slide_layouts[6])
+    tb_dense = s_dense.shapes.add_textbox(Inches(0.6), Inches(0.6), Inches(11.0), Inches(5.0))
+    r_dense = tb_dense.text_frame.paragraphs[0].add_run()
+    r_dense.text = "A" * 420
+    r_dense.font.size = Pt(14)
+    prs_dense.save(str(dense_pptx))
+    dense_issues = [i for i in lint_deck(dense_pptx) if i.rule == "HIGH_TEXT_DENSITY"]
+    assert len(dense_issues) == 1
+    assert dense_issues[0].severity == "info"
+
 
 def _build_3slide_deck(path: Path, s1_txt: str, s2_txt: str, s3_txt: str) -> Path:
     prs = Presentation()

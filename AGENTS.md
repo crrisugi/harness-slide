@@ -11,8 +11,8 @@ Speak the user's language.
 
 ## 核心架构不变量 (Architecture Invariants)
 
-1. **Single `aux_pane` Entrypoint**: Register strictly ONE `aux_pane` tool (`open_workbench`). Never register `publish_review` or a second `aux_pane` entrypoint.
-2. **Zero Heavy Payloads in Model Tool Results**: Keep `open_workbench` `< 1 MiB` (`MAX_MCP_TOOL_RESULT_BYTES = 950_000`) with zero Base64 images and zero per-slide `shapes[]`. Images (`get_slide_image`) and OOXML hit-test shapes (`get_slide_shapes`) must stay `app-only` (`visibility: ["app"]`).
+1. **Single Side-Pane Entrypoint (Never Chat-Inline)**: Register strictly ONE UI entrypoint (`open_workbench`, `visibility: ["app"]`, declaring Antigravity `aux_pane` + OpenAI `thread`) so no model call ever renders an inline card in chat. Models publish via `publish_slides` (`visibility: ["model"]`, no `resourceUri`) and open side panes receive instant updates via `wait_for_deck_update` (`visibility: ["app"]`). Never register `publish_review` or a second UI entrypoint.
+2. **Zero Heavy Payloads in Model Tool Results**: Keep `open_workbench` / `publish_slides` `< 1 MiB` (`MAX_MCP_TOOL_RESULT_BYTES = 950_000`) with zero Base64 images and zero per-slide `shapes[]`. Images (`get_slide_image`), OOXML hit-test shapes (`get_slide_shapes`), and `wait_for_deck_update` must stay `app-only` (`visibility: ["app"]`).
 3. **Human Owns Final Sign-off**: AI tools (`resolve_review_annotations`) may only set annotation `status` to `"addressed"` or `"open"` — NEVER `"resolved"`. Only human UI actions (`resolve_annotations`) may mark `"resolved"`.
 4. **UI Rebuild & Zero-CDN Discipline**: Any edit under `ui/src/` MUST rebuild `src/harness_slide/templates/mcp_workbench.html` (`cd ui && npm run typecheck && npm run build`). External CDN `<script>`/`<link>` tags are forbidden.
 5. **Zero-Lock Renderers & Explicit Failure**: `render/powerpoint_com.py` and `render/libreoffice.py` must always copy `.pptx` to an isolated temp file before opening and fail explicitly when no backend is available (never add approximate draft fallbacks).

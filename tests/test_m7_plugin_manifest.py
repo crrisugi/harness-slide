@@ -45,7 +45,8 @@ def test_skill_and_templates_converged_to_mcp_app():
     skill_text = (ROOT / "skills" / "harness-slide" / "SKILL.md").read_text(encoding="utf-8")
     assert len(skill_text.splitlines()) <= 25
     assert "readable contrast" not in skill_text
-    assert "open_workbench" in skill_text
+    assert "open_workbench" not in skill_text
+    assert "publish_slides" in skill_text
     assert "verify_slides" in skill_text
     assert "check_pre_edit_status" in skill_text
     assert "resolve_review_annotations" in skill_text

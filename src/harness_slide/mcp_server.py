@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import functools
 import hashlib
 import json
 import os
 import tempfile
 import threading
+import time
 from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,10 +59,18 @@ from harness_slide.state import (
 APP_URI = "ui://harness-slide/workbench.html"
 
 PANE_META: dict[str, Any] = {
-    "ui": {"resourceUri": APP_URI},
+    "ui": {
+        "resourceUri": APP_URI,
+        "visibility": ["app"],
+    },
     "com.google.antigravity/ui": {
         "entrypoints": [
             {"type": "aux_pane", "title": "Slide Review"},
+        ]
+    },
+    "openai/ui": {
+        "entrypoints": [
+            {"type": "thread"},
         ]
     },
 }
@@ -86,6 +96,7 @@ class _ServerRuntime:
         self._data_dir = self._resolve_initial_data_dir()
         self._image_cache: OrderedDict[tuple[str, int, int, str], tuple[str, dict[str, int]]] = OrderedDict()
         self._shapes_cache: OrderedDict[str, dict[str, list[dict[str, Any]]]] = OrderedDict()
+        self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
 
     @staticmethod
     def _resolve_initial_data_dir() -> Path:
@@ -114,19 +125,49 @@ class _ServerRuntime:
     def _read_registry_unlocked(self) -> dict[str, Any]:
         rp = self.registry_path
         if not rp.exists():
-            return {"latest_deck_key": None, "decks": {}}
+            return {"latest_deck_key": None, "revision": 0, "decks": {}}
         try:
             data = json.loads(rp.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 data.setdefault("latest_deck_key", None)
+                data.setdefault("revision", 0)
                 data.setdefault("decks", {})
                 return data
         except Exception:
             pass
-        return {"latest_deck_key": None, "decks": {}}
+        return {"latest_deck_key": None, "revision": 0, "decks": {}}
 
     def _write_registry_unlocked(self, reg: dict[str, Any]) -> None:
         _atomic_write_text(self.registry_path, json.dumps(reg, ensure_ascii=False, indent=2))
+
+    def _notify_waiters_unlocked(self) -> None:
+        for loop, ev in list(self._waiters):
+            try:
+                loop.call_soon_threadsafe(ev.set)
+            except RuntimeError:
+                pass
+
+    def get_revision(self) -> int:
+        with self._lock:
+            reg = self._read_registry_unlocked()
+            return int(reg.get("revision") or 0)
+
+    def bump_revision(self) -> int:
+        with self._lock:
+            reg = self._read_registry_unlocked()
+            rev = int(reg.get("revision") or 0) + 1
+            reg["revision"] = rev
+            self._write_registry_unlocked(reg)
+            self._notify_waiters_unlocked()
+            return rev
+
+    def add_waiter(self, waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event]) -> None:
+        with self._lock:
+            self._waiters.add(waiter)
+
+    def remove_waiter(self, waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event]) -> None:
+        with self._lock:
+            self._waiters.discard(waiter)
 
     def register_deck(
         self,
@@ -137,6 +178,9 @@ class _ServerRuntime:
     ) -> None:
         with self._lock:
             reg = self._read_registry_unlocked()
+            rev = int(reg.get("revision") or 0) + 1
+            reg["revision"] = rev
+            payload["revision"] = rev
             payload_path = self._data_dir / f"payload_{deck_key}.json"
             _atomic_write_text(payload_path, json.dumps(payload, ensure_ascii=False))
             entry = dict(entry)
@@ -153,6 +197,7 @@ class _ServerRuntime:
             reg["decks"][deck_key] = entry
             reg["latest_deck_key"] = deck_key
             self._write_registry_unlocked(reg)
+            self._notify_waiters_unlocked()
 
     def get_slide_shapes(self, deck_key: str, slide_id: str) -> list[dict[str, Any]]:
         key, entry = self.get_deck_entry(deck_key)
@@ -282,6 +327,7 @@ def _load_pngs_from_dir(renders_dir: Path | None, count: int) -> dict[int, Path]
 def _empty_workbench_result() -> CallToolResult:
     payload = {
         "schemaVersion": "2.0",
+        "revision": _RUNTIME.get_revision(),
         "mode": "empty",
         "deckKey": "",
         "stateDir": "",
@@ -310,7 +356,7 @@ def _empty_workbench_result() -> CallToolResult:
                 type="text",
                 text=(
                     "Slide Review pane opened with no active deck. "
-                    "Pass `pptx_path` to `open_workbench` to load a presentation."
+                    "Pass `pptx_path` to `publish_slides` (or select a deck in the side pane) to load a presentation."
                 ),
             )
         ],
@@ -356,7 +402,13 @@ def _format_workbench_summary(payload: dict[str, Any]) -> str:
     name="Harness Slide Workbench",
     description="Self-contained MCP App interactive slide review & OOXML snap annotation workbench.",
     mime_type="text/html;profile=mcp-app",
-    meta={"ui": {"prefersBorder": False}},
+    meta={
+        "ui": {"prefersBorder": False, "preferredDisplayMode": "fullscreen"},
+        "openai/ui": {
+            "availableDisplayModes": ["inline", "fullscreen"],
+            "preferredDisplayMode": "fullscreen",
+        },
+    },
 )
 def workbench_html() -> str:
     override = os.environ.get("HARNESS_SLIDE_APP_HTML")
@@ -407,6 +459,7 @@ def _open_workbench_sync(
                     except Exception:
                         payload["missingFonts"] = []
             payload.setdefault("missingFonts", [])
+            payload["revision"] = _RUNTIME.get_revision()
             return CallToolResult(
                 content=[TextContent(type="text", text=_format_workbench_summary(payload))],
                 structuredContent=payload,
@@ -612,10 +665,9 @@ def _open_workbench_sync(
     name="open_workbench",
     title="Slide Review",
     description=(
-        "Open or update the sole Slide Review aux_pane for a .pptx presentation. "
-        "Initial open (publish=False) shows the current deck and auto-freezes the Round-0 baseline; "
-        "set publish=True ONLY after silent verify_slides self-checks converge to promote prev_published and hot-update the pane. "
-        "Supports 2-version diff via before_pptx_path."
+        "Side-pane UI entrypoint (visibility=['app']) for Slide Review: "
+        "opening with empty args `{}` restores the latest published deck or opens the deck picker. "
+        "Agents should call `publish_slides` instead so updates never render inline in chat."
     ),
     meta=PANE_META,
 )
@@ -645,6 +697,102 @@ async def open_workbench(
             enable_lint=enable_lint,
             backend=backend,
         )
+    )
+
+
+@mcp.tool(
+    name="publish_slides",
+    title="Publish Slides to Review",
+    description=(
+        "Model-only tool (zero chat-inline UI): freeze the Round-0 baseline (publish=False), "
+        "run 2-version comparison (before_pptx_path), or publish converged updates (publish=True) "
+        "and notify any open Slide Review side pane immediately via instant sync."
+    ),
+    meta=MODEL_ONLY_META,
+)
+async def publish_slides(
+    pptx_path: str,
+    before_pptx_path: str | None = None,
+    publish: bool = False,
+    slides: list[int] | None = None,
+    state_dir: str | None = None,
+    script_path: str | None = None,
+    compare: CompareMode = "both",
+    ignore_footer: bool = False,
+    enable_lint: bool = True,
+    backend: BackendChoice = "auto",
+) -> CallToolResult:
+    return await anyio.to_thread.run_sync(
+        functools.partial(
+            _open_workbench_sync,
+            pptx_path=pptx_path,
+            before_pptx_path=before_pptx_path,
+            publish=publish,
+            slides=slides,
+            state_dir=state_dir,
+            script_path=script_path,
+            compare=compare,
+            ignore_footer=ignore_footer,
+            enable_lint=enable_lint,
+            backend=backend,
+        )
+    )
+
+
+@mcp.tool(
+    name="wait_for_deck_update",
+    title="Wait For Deck Update",
+    description="App-only instant long-polling tool: wakes immediately when publish_slides updates the deck revision.",
+    meta=APP_ONLY_META,
+)
+async def wait_for_deck_update(
+    since_revision: int = 0,
+    timeout_sec: float = 20.0,
+) -> CallToolResult:
+    timeout = max(0.05, min(float(timeout_sec), 25.0))
+    cur_rev = _RUNTIME.get_revision()
+    if cur_rev > since_revision:
+        latest = await anyio.to_thread.run_sync(_open_workbench_sync)
+        payload = dict(latest.structuredContent or {})
+        payload.setdefault("revision", cur_rev)
+        return CallToolResult(
+            content=[TextContent(type="text", text=f"Updated to revision {cur_rev}.")],
+            structuredContent={"changed": True, "revision": cur_rev, "payload": payload},
+        )
+
+    loop = asyncio.get_running_loop()
+    ev = asyncio.Event()
+    waiter = (loop, ev)
+    _RUNTIME.add_waiter(waiter)
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            ev.clear()
+            cur_rev = _RUNTIME.get_revision()
+            if cur_rev > since_revision:
+                break
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=min(0.25, rem))
+            except (asyncio.TimeoutError, TimeoutError):
+                pass
+    finally:
+        _RUNTIME.remove_waiter(waiter)
+
+    cur_rev = _RUNTIME.get_revision()
+    if cur_rev > since_revision:
+        latest = await anyio.to_thread.run_sync(_open_workbench_sync)
+        payload = dict(latest.structuredContent or {})
+        payload.setdefault("revision", cur_rev)
+        return CallToolResult(
+            content=[TextContent(type="text", text=f"Updated to revision {cur_rev}.")],
+            structuredContent={"changed": True, "revision": cur_rev, "payload": payload},
+        )
+    return CallToolResult(
+        content=[TextContent(type="text", text=f"No change (revision {cur_rev}).")],
+        structuredContent={"changed": False, "revision": cur_rev},
     )
 
 
@@ -730,8 +878,8 @@ async def publish_review(
     script_path: str | None = None,
     backend: BackendChoice = "auto",
 ) -> CallToolResult:
-    return await open_workbench(
-        pptx_path=pptx_path,
+    return await publish_slides(
+        pptx_path=pptx_path or "",
         publish=True,
         slides=list(slides) if slides is not None else None,
         state_dir=state_dir,
@@ -932,7 +1080,11 @@ def _resolve_review_annotations_sync(
             raise ValueError("Provide pptx_path or state_dir when no active deck is registered.")
         sdir = Path(entry["state_dir"])
 
+    before_statuses = [(a.id, a.status) for a in load_annotations(sdir)]
     items = state_resolve_annotations(sdir, annotation_ids=annotation_ids, status=status)
+    after_statuses = [(a.id, a.status) for a in items]
+    if before_statuses != after_statuses:
+        _RUNTIME.bump_revision()
     open_cnt = sum(1 for it in items if it.status == "open")
     addressed_cnt = sum(1 for it in items if it.status == "addressed")
     payload = {
@@ -1212,7 +1364,11 @@ def _resolve_annotations_sync(
     if not key or not entry:
         raise ValueError(f"Unknown deck_key: {deck_key}")
     sdir = Path(entry["state_dir"])
+    before_statuses = [(a.id, a.status) for a in load_annotations(sdir)]
     items = state_resolve_annotations(sdir, annotation_ids=annotation_ids, status=status)
+    after_statuses = [(a.id, a.status) for a in items]
+    if before_statuses != after_statuses:
+        _RUNTIME.bump_revision()
     return CallToolResult(
         content=[TextContent(type="text", text=f"Updated annotations status to '{status}'.")],
         structuredContent={"annotations": [a.to_dict() for a in items]},

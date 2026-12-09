@@ -89,16 +89,19 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         assert "lint-badge" in rc.content
         assert "@container" in rc.content
         assert "确认打回" in rc.content or "\\u786e\\u8ba4\\u6253\\u56de" in rc.content.lower()
+        assert "wait_for_deck_update" in rc.content
         assert "updateModelContext" in rc.content
         assert "list_available_decks" in rc.content
         assert "load_deck" in rc.content
         assert "btn-accept-addressed" in rc.content
 
-        # 2. Verify tool visibilities & strictly ONE aux_pane entrypoint
+        # 2. Verify tool visibilities & strictly ONE side-pane UI entrypoint (app-only, never inline in chat)
         tools = {t.name: t for t in await mcp_server.mcp.list_tools()}
         assert "open_workbench" in tools
+        assert "publish_slides" in tools
         assert "publish_review" not in tools
         assert "verify_slides" in tools
+        assert "wait_for_deck_update" in tools
         assert "list_available_decks" in tools
         assert "load_deck" in tools
         assert "get_slide_image" in tools
@@ -113,12 +116,27 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
                 for ep in t.meta.get("com.google.antigravity/ui", {}).get("entrypoints", [])
             )
         ]
+        thread_tools = [
+            name
+            for name, t in tools.items()
+            if t.meta
+            and any(
+                ep.get("type") == "thread"
+                for ep in t.meta.get("openai/ui", {}).get("entrypoints", [])
+            )
+        ]
         assert aux_pane_tools == ["open_workbench"]
+        assert thread_tools == ["open_workbench"]
+        assert tools["open_workbench"].meta["ui"]["visibility"] == ["app"]
+        assert tools["open_workbench"].meta["ui"]["resourceUri"] == mcp_server.APP_URI
         assert "ctx" not in tools["list_available_decks"].inputSchema.get("properties", {})
 
+        assert tools["publish_slides"].meta["ui"]["visibility"] == ["model"]
+        assert "resourceUri" not in tools["publish_slides"].meta["ui"]
         assert tools["verify_slides"].meta["ui"]["visibility"] == ["model"]
         assert tools["check_pre_edit_status"].meta["ui"]["visibility"] == ["model"]
         assert tools["resolve_review_annotations"].meta["ui"]["visibility"] == ["model"]
+        assert tools["wait_for_deck_update"].meta["ui"]["visibility"] == ["app"]
         assert tools["get_slide_image"].meta["ui"]["visibility"] == ["app"]
         assert tools["get_slide_shapes"].meta["ui"]["visibility"] == ["app"]
         assert tools["save_annotation"].meta["ui"]["visibility"] == ["app"]
@@ -129,15 +147,18 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         empty_res = await mcp_server.open_workbench()
         assert empty_res.structuredContent["mode"] == "empty"
         assert "publish_review" not in empty_res.content[0].text
-        assert "open_workbench" in empty_res.content[0].text
+        assert "publish_slides" in empty_res.content[0].text
 
-        # 4. Open workbench for a real deck -> lightweight < 1 MiB payload, zero base64, auto-freezes baseline
+        # 4. Model publishes a real deck via publish_slides -> lightweight < 1 MiB payload, zero base64, auto-freezes baseline
         deck = _build_deck(tmp_path / "demo.pptx", "Round 0 subtitle")
         # Add an Office lock file ~$temp.pptx to verify scanner skips it
         (tmp_path / "~$temp.pptx").write_bytes(b"lock")
         state_dir = tmp_path / "state"
-        open_res = await mcp_server.open_workbench(pptx_path=str(deck), state_dir=str(state_dir))
+        open_res = await mcp_server.publish_slides(pptx_path=str(deck), state_dir=str(state_dir))
         sc = open_res.structuredContent
+        restored = (await mcp_server.open_workbench()).structuredContent
+        assert restored["deckKey"] == sc["deckKey"]
+        assert restored["revision"] == sc["revision"]
         raw_bytes = len(json.dumps(sc, ensure_ascii=False).encode("utf-8"))
         assert raw_bytes < MAX_MCP_TOOL_RESULT_BYTES
         assert "data:image/" not in json.dumps(sc)
@@ -199,9 +220,9 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         ann_id = saved["annotation"]["id"]
         assert len(saved["annotations"]) == 1
 
-        # Round 1 publish via unified open_workbench(..., publish=True), then pre-edit check
+        # Round 1 publish via model-only publish_slides(..., publish=True), then pre-edit check
         pub1 = (
-            await mcp_server.open_workbench(pptx_path=str(deck), state_dir=str(state_dir), publish=True)
+            await mcp_server.publish_slides(pptx_path=str(deck), state_dir=str(state_dir), publish=True)
         ).structuredContent
         assert pub1["publishCount"] == 1
         pre = (await mcp_server.check_pre_edit_status(pptx_path=str(deck), state_dir=str(state_dir))).structuredContent
@@ -241,9 +262,9 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         assert v_ok["converged"] is True
         assert v_ok["unexpected_drift_slides"] == []
 
-        # Round 2 publish via unified open_workbench(..., publish=True): verify `prev` != `after` Lossless WebP
+        # Round 2 publish via model-only publish_slides(..., publish=True): verify `prev` != `after` Lossless WebP
         pub2 = (
-            await mcp_server.open_workbench(
+            await mcp_server.publish_slides(
                 pptx_path=str(deck), state_dir=str(state_dir), publish=True, compare="both"
             )
         ).structuredContent
@@ -367,8 +388,8 @@ def test_annotations_follow_slide_id_after_slide_insertion(tmp_path: Path, monke
         deck = _build_3slide_deck_for_mcp(tmp_path / "insert_ann.pptx")
         state_dir = tmp_path / "state_ann"
 
-        # 1. Initial open -> auto-freezes baseline with 3 slides
-        open_res = (await mcp_server.open_workbench(pptx_path=str(deck), state_dir=str(state_dir))).structuredContent
+        # 1. Initial publish -> auto-freezes baseline with 3 slides
+        open_res = (await mcp_server.publish_slides(pptx_path=str(deck), state_dir=str(state_dir))).structuredContent
         deck_key = open_res["deckKey"]
         s2_id = open_res["slides"][1]["slideId"]
         assert s2_id is not None
@@ -408,7 +429,7 @@ def test_annotations_follow_slide_id_after_slide_insertion(tmp_path: Path, monke
 
         # 4. Publish updated deck -> sync_deck reconciles annotations.json slide_index to 3
         pub_res = (
-            await mcp_server.open_workbench(pptx_path=str(deck), state_dir=str(state_dir), publish=True)
+            await mcp_server.publish_slides(pptx_path=str(deck), state_dir=str(state_dir), publish=True)
         ).structuredContent
         slide_by_sid = {sl["slideId"]: sl for sl in pub_res["slides"] if sl["slideId"] is not None}
         assert slide_by_sid[s2_id]["afterIndex"] == 3
@@ -431,7 +452,7 @@ def test_annotations_follow_slide_id_after_slide_insertion(tmp_path: Path, monke
 
         # 5. Idempotency check: publishing again without edits must NOT double-shift slide_index
         pub_res2 = (
-            await mcp_server.open_workbench(pptx_path=str(deck), state_dir=str(state_dir), publish=True)
+            await mcp_server.publish_slides(pptx_path=str(deck), state_dir=str(state_dir), publish=True)
         ).structuredContent
         ann_by_id2 = {a["id"]: a for a in pub_res2["annotations"]}
         assert ann_by_id2[ann1["id"]]["slide_index"] == 3
@@ -440,5 +461,74 @@ def test_annotations_follow_slide_id_after_slide_insertion(tmp_path: Path, monke
         # 6. Verify compiled UI bundle contains slideId matching logic
         res_contents = await mcp_server.mcp.read_resource(mcp_server.APP_URI)
         assert "slideId" in res_contents[0].content
+
+    asyncio.run(_run())
+
+
+def test_wait_for_deck_update_instant_long_poll(tmp_path: Path, monkeypatch):
+    import time
+
+    mcp_server._RUNTIME.set_data_dir(tmp_path / "mcp_data_poll")
+    monkeypatch.setattr(mcp_server._RUNTIME, "get_warm_renderer", lambda backend="auto": _MockMCPRenderer())
+
+    async def _run():
+        deck = _build_deck(tmp_path / "poll_demo.pptx", "Initial poll deck")
+        state_dir = tmp_path / "poll_state"
+
+        pub0 = (await mcp_server.publish_slides(pptx_path=str(deck), state_dir=str(state_dir))).structuredContent
+        rev0 = pub0["revision"]
+        deck_key = pub0["deckKey"]
+
+        # 1. Timeout returns changed=False cleanly when nothing updates
+        idle_res = (
+            await mcp_server.wait_for_deck_update(since_revision=rev0, timeout_sec=0.06)
+        ).structuredContent
+        assert idle_res["changed"] is False
+        assert idle_res["revision"] == rev0
+
+        # 2. Long-poll wakes up immediately (< 1.0s) when publish_slides updates the deck
+        async def _delayed_publish():
+            await asyncio.sleep(0.05)
+            _build_deck(deck, "Updated poll deck")
+            await mcp_server.publish_slides(pptx_path=str(deck), state_dir=str(state_dir), publish=True)
+
+        t0 = time.monotonic()
+        wait_res, _ = await asyncio.gather(
+            mcp_server.wait_for_deck_update(since_revision=rev0, timeout_sec=5.0),
+            _delayed_publish(),
+        )
+        elapsed_pub = time.monotonic() - t0
+        sc1 = wait_res.structuredContent
+        assert elapsed_pub < 1.0
+        assert sc1["changed"] is True
+        assert sc1["revision"] > rev0
+        assert sc1["payload"]["publishCount"] == 1
+        rev1 = sc1["revision"]
+
+        # 3. Long-poll also wakes immediately when resolve_review_annotations changes status
+        await mcp_server.save_annotation(
+            deck_key=deck_key,
+            slide_index=1,
+            note="Check poll wakeup on addressed",
+            kind="point",
+            x=0.4,
+            y=0.4,
+        )
+
+        async def _delayed_resolve():
+            await asyncio.sleep(0.05)
+            await mcp_server.resolve_review_annotations(state_dir=str(state_dir), status="addressed")
+
+        t1 = time.monotonic()
+        wait_ann_res, _ = await asyncio.gather(
+            mcp_server.wait_for_deck_update(since_revision=rev1, timeout_sec=5.0),
+            _delayed_resolve(),
+        )
+        elapsed_ann = time.monotonic() - t1
+        sc2 = wait_ann_res.structuredContent
+        assert elapsed_ann < 1.0
+        assert sc2["changed"] is True
+        assert sc2["revision"] > rev1
+        assert sc2["payload"]["annotations"][0]["status"] == "addressed"
 
     asyncio.run(_run())

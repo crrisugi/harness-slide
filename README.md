@@ -26,9 +26,9 @@ Code and Markdown already give AI agents diffs and unit tests. `.pptx` files don
 `harness-slide` brings that missing verification loop into AI Agent Harnesses (Antigravity, Cursor, VS Code, Claude Desktop, Claude Code, Codex) by keeping **silent machine checks** and **human visual review** cleanly separated:
 
 - **Silent Agent Loop (Background Verification)**
-  Before editing, `check_pre_edit_status` checks for open review notes and detects manual PowerPoint edits on disk so scripts never overwrite your work. While iterating, `verify_slides` runs Pillow C-accelerated pixel diffs, reading-order text/table/notes diffs, and deterministic static layout lints in the background—without flickering or spamming your screen.
-- **Native Side-Pane Workbench (Human Review in `aux_pane`)**
-  Once converged, the agent updates a single `SEP-1865` side-pane workbench (`open_workbench`) with on-demand **Lossless WebP** frames and four live comparison modes: **Stack**, **Flash**, **Curtain (⇄/⇅)**, and client-side **WebGL2 Diff Heatmap**. Click or box-select directly on OOXML shapes to pin annotations and send them straight back into your chat prompt—while **only the human reviewer** can mark an item `resolved`.
+  Before editing, `check_pre_edit_status` checks for open review notes and detects manual PowerPoint edits on disk so scripts never overwrite your work. While iterating, `verify_slides` runs Pillow C-accelerated pixel diffs, reading-order text/table/notes diffs, and deterministic static layout lints in the background—without flickering or spamming your screen. Once converged, `publish_slides` promotes the snapshot silently on the server.
+- **Side-Pane-Only Workbench (Never Chat-Inline)**
+  `open_workbench` is registered strictly as a side-pane UI entrypoint (`visibility: ["app"]`, declaring Antigravity `aux_pane` and OpenAI/Codex `thread`) so AI tool calls **never** spawn intrusive inline cards in the chat center. Open **Slide Review** once in your side pane, and it stays synced in real time via instant long-polling (`wait_for_deck_update`) with on-demand **Lossless WebP** frames, 4 live comparison modes (**Stack**, **Flash**, **Curtain ⇄/⇅**, and client-side **WebGL2 Diff Heatmap**), clickable layout lint details, and OOXML smart-snap annotations—while **only the human reviewer** can mark an item `resolved`.
 
 Completely decoupled from how slides are made: whether a deck comes from PowerPoint/WPS, `python-pptx`, `pptxgenjs`, or an AI generation skill, `harness-slide` acts purely as the truth-verification layer—zero runtime hooks, no native `.pptx` comment clutter, and zero-lock temp-copy exports via real PowerPoint/WPS COM (Windows) or isolated headless LibreOffice + `pypdfium2` (macOS/Linux).
 
@@ -91,13 +91,22 @@ Or keep your clone anywhere else (recommended on Windows, as Antigravity ignores
 
 </details>
 
-### 3. Check Rendering Backend & Fonts
+### 3. Open the Side Pane & Trigger the Skill
+
+- **Open the side pane once per session** (stays live across subsequent agent rounds):
+  - **Antigravity**: click `+` in the right side pane → **Slide Review** (`aux_pane`)
+  - **Codex Desktop**: right panel `New tab → More tools` → **Slide Review** (`thread`)
+- **Skill invocation prefixes by host**: use `/harness-slide` in **Antigravity / Claude Code / Gemini**, and `$harness-slide` in **Codex CLI / Desktop**.
+
+### 4. Check Rendering Backend, Fonts & Sandbox Permissions
 
 Static layout linting and OOXML text extraction need only Python (`>= 3.10`); pixel rendering uses PowerPoint/WPS on Windows or LibreOffice (`soffice`) on macOS/Linux (with explicit errors if neither is installed—never lossy browser approximations). Check your host and deck font risk anytime:
 
 ```bash
 harness-slide doctor path/to/deck.pptx
 ```
+
+> **Sandboxed hosts (e.g., Codex default sandbox)**: invoking native Windows PowerPoint COM or running local async loopback tests requires granting host execution permission outside the restricted sandbox.
 
 ---
 
@@ -134,7 +143,7 @@ harness-slide sync deck.pptx --state-dir /tmp/hs_state --slides 7,8 --expect-onl
 | **True Office / LibreOffice fidelity** (temp-copy zero-lock + font audit) | ✅ | ❌ Browser DOM approx. | LibreOffice only | LibreOffice / PDF only |
 | **Cross-version slide alignment + semantic tags** (`moved`, `resized`, `text_edited`, `style_changed`) | ✅ | Text/XML only | ❌ | ❌ 1:1 page index only |
 | **Pixel zero-drift guard + external-edit protection** (`--expect-only`, `--ignore-footer`) | ✅ | ❌ | ❌ | Global threshold only |
-| **Native MCP App `aux_pane`** (Lossless WebP, WebGL2 heatmap, OOXML smart-snap) | ✅ | JS viewer only | ❌ Raw JPGs | ❌ |
+| **Side-Pane MCP App (`aux_pane` + `thread`)** (Lossless WebP, WebGL2 heatmap, OOXML smart-snap) | ✅ | JS viewer only | ❌ Raw JPGs | ❌ |
 | **Deterministic static layout lint** (out-of-bounds, overlap, Z-order occlusion, overflow) | ✅ | ❌ | Partial | ❌ |
 
 ---
@@ -160,10 +169,12 @@ harness-slide sync deck.pptx --state-dir /tmp/hs_state --slides 7,8 --expect-onl
 
 | Tool | Visibility | Role |
 | :--- | :--- | :--- |
-| `open_workbench` | Model + `aux_pane` | Open workbench (`publish=False` auto-freezes baseline), compare two decks (`before_pptx_path`), or publish converged updates (`publish=True`) in-place |
+| `publish_slides` | Model only (`visibility: ["model"]`) | Zero chat-inline UI: freeze Round-0 baseline (`publish=False`), 2-version diff (`before_pptx_path`), or publish converged updates (`publish=True`) to any open side pane |
 | `verify_slides` | Model only | Silent background pixel/text diff, unexpected drift check & layout lint without touching the side pane |
 | `check_pre_edit_status` | Model only | Silent pre-edit check for `open` / `addressed` annotations and external disk edits |
 | `resolve_review_annotations` | Model only | Mark AI-handled annotations as `addressed` (or reopen to `open`); human owns final `resolved` sign-off |
+| `open_workbench` | App only (`visibility: ["app"]`) | Side-pane UI entrypoint (Antigravity `aux_pane` + OpenAI/Codex `thread`) restoring the latest published deck or deck picker |
+| `wait_for_deck_update` | App only (`visibility: ["app"]`) | Instant long-polling sync waking on `publish_slides` or annotation status updates |
 | `list_available_decks` / `load_deck` | App only (`visibility: ["app"]`) | Workspace & recent `.pptx` single-file switcher inside the side pane |
 | `get_slide_image` / `get_slide_shapes` | App only (`visibility: ["app"]`) | On-demand Lossless/thumb WebP fetch and per-slide OOXML shape geometry (zero model context cost) |
 | `save_annotation` / `delete_annotation` / `resolve_annotations` | App only (`visibility: ["app"]`) | Atomic 3-state (`open` / `addressed` / `resolved`) persistence in `<state_dir>/annotations.json` |

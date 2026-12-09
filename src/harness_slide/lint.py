@@ -172,7 +172,7 @@ def lint_deck(
             issues.append(
                 LintIssue(
                     rule="HIGH_TEXT_DENSITY",
-                    severity="warning",
+                    severity="info",
                     slide_index=slide.index,
                     message=f"Slide has {slide.char_count} characters (threshold: {max_chars_per_slide}).",
                 )
