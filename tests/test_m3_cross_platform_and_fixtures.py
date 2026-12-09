@@ -70,8 +70,15 @@ def test_libreoffice_renderer_pipeline_with_real_pypdfium2(tmp_path: Path, monke
     fake_soffice = tmp_path / "soffice.exe"
     fake_soffice.write_text("", encoding="utf-8")
 
+    real_run = subprocess.run
+    soffice_called = False
+
     # Create a real 3-page PDF using Pillow to feed pypdfium2
     def _fake_run(cmd, **kwargs):
+        nonlocal soffice_called
+        if not isinstance(cmd, (list, tuple)) or not cmd or str(cmd[0]) != str(fake_soffice):
+            return real_run(cmd, **kwargs)
+        soffice_called = True
         assert any(arg.startswith("-env:UserInstallation=") for arg in cmd)
         outdir = Path(cmd[cmd.index("--outdir") + 1])
         pages = [
@@ -95,6 +102,7 @@ def test_libreoffice_renderer_pipeline_with_real_pypdfium2(tmp_path: Path, monke
 
     # Request ONLY slide 2 + an out-of-bounds slide 9
     res = renderer.render_slides(fake_pptx, out_dir, slides=[2, 9], width=640, height=360)
+    assert soffice_called is True
     assert res.total_slides == 3
     assert list(res.exported_paths.keys()) == [2]
     assert res.exported_paths[2].exists()

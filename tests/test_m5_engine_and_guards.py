@@ -137,14 +137,18 @@ def test_staged_temp_pptx_zero_lock_for_libreoffice(tmp_path: Path, monkeypatch)
     fake_soffice = tmp_path / "soffice.exe"
     fake_soffice.write_text("", encoding="utf-8")
 
+    import subprocess
+
+    real_run = subprocess.run
+
     def _fake_run(cmd, **kwargs):
+        if not isinstance(cmd, (list, tuple)) or not cmd or str(cmd[0]) != str(fake_soffice):
+            return real_run(cmd, **kwargs)
         passed_input = Path(cmd[-1])
         opened_paths.append(passed_input)
         outdir = Path(cmd[cmd.index("--outdir") + 1])
         img = Image.new("RGB", (320, 180), (240, 240, 240))
         img.save(outdir / f"{passed_input.stem}.pdf")
-        import subprocess
-
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr("harness_slide.render.libreoffice.subprocess.run", _fake_run)
