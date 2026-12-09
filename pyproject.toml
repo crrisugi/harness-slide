@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "harness-slide"
+version = "0.2.0"
+description = "Fidelity .pptx preview, cross-version visual & text diff, static layout linting, and zero-drift review toolkit for AI Agent Harnesses."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "harness-slide contributors" },
+]
+keywords = ["pptx", "powerpoint", "diff", "visual-regression", "ai-agent", "skill", "cli"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Graphics :: Presentation",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = [
+    "python-pptx>=1.0.2",
+    "Pillow>=10.0.0",
+    "pypdfium2>=4.30.0",
+    "mcp>=1.20,<2",
+    "pywin32>=306; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+harness-slide = "harness_slide.cli:main"
+harness-slide-mcp = "harness_slide.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/harness_slide"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/harness_slide/templates" = "harness_slide/templates"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]

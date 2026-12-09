@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "harness-slide": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "${PLUGIN_ROOT}",
+        "harness-slide-mcp",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

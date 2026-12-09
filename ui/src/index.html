@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>harness-slide · Slide Review</title>
+<!-- __INLINE_CSS__ -->
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-group">
+    <div class="seg" id="view-switch">
+      <button type="button" data-view="grid" class="active">鸟瞰</button>
+      <button type="button" data-view="detail">精审</button>
+    </div>
+    <button type="button" class="toggle-btn deck-switcher-btn" id="btn-deck-switcher" title="打开或切换本地 .pptx 文稿">
+      📂 <span class="deck-meta" id="deck-meta">选择演示文稿</span> <span class="caret">▾</span>
+    </button>
+  </div>
+
+  <div class="topbar-group">
+    <button type="button" class="toggle-btn hidden" id="btn-only-changed">
+      仅看改动 <span class="pill-count" id="changed-count">0</span>
+    </button>
+    <div class="seg hidden" id="baseline-switch">
+      <button type="button" data-base="baseline" class="active">vs 初版</button>
+      <button type="button" data-base="prev">vs 上一轮</button>
+    </div>
+    <div class="seg" id="col-switch" title="鸟瞰每行列数">
+      <button type="button" data-cols="2" class="active">2列</button>
+      <button type="button" data-cols="3">3列</button>
+      <button type="button" data-cols="4">4列</button>
+    </div>
+    <button type="button" class="accept-btn hidden" id="btn-accept-addressed" title="确认所有 AI 已修改项验收通过">
+      ✓ 确认全部通过 <span class="pill-count" id="addressed-notes-count">0</span>
+    </button>
+    <button type="button" class="submit-btn hidden" id="btn-submit-notes" title="将待修改批注发送给 AI 执行修改">
+      🚀 提交批注修改 <span class="pill-count" id="open-notes-count">0</span>
+    </button>
+  </div>
+</header>
+
+<section class="deck-picker hidden" id="deck-picker">
+  <div class="deck-picker-row">
+    <input type="text" id="deck-path-input" placeholder="粘贴本地 .pptx 文件完整路径（自动去除引号）…" />
+    <button type="button" class="icon-btn primary" id="btn-load-path">打开</button>
+    <button type="button" class="icon-btn" id="btn-refresh-decks" title="刷新列表">↻</button>
+    <button type="button" class="icon-btn" id="btn-close-picker" title="收起">✕</button>
+  </div>
+  <div class="deck-picker-msg hidden" id="deck-picker-msg"></div>
+  <div class="deck-picker-cols">
+    <div class="deck-picker-col">
+      <div class="deck-picker-heading">当前目录 / 工作区 .pptx</div>
+      <div class="deck-picker-list" id="workspace-deck-list"></div>
+    </div>
+    <div class="deck-picker-col">
+      <div class="deck-picker-heading">最近打开</div>
+      <div class="deck-picker-list" id="recent-deck-list"></div>
+    </div>
+  </div>
+</section>
+
+<div class="banner-warn hidden" id="external-warn"></div>
+
+<main class="main">
+  <section id="grid-view">
+    <div class="empty-state" id="empty-state">
+      点击上方列表中的 <code>.pptx</code> 直接审阅批注，或在上方粘贴本地 <code>.pptx</code> 路径打开（也可直接在对话中让 AI 生成或打开文稿）。
+    </div>
+    <div class="contact-grid" id="contact-grid"></div>
+    <details class="removed-section hidden" id="removed-section">
+      <summary id="removed-summary">已删除页面 (0)</summary>
+      <div class="contact-grid" id="removed-grid"></div>
+    </details>
+  </section>
+
+  <section id="detail-view" class="detail-wrap hidden">
+    <div class="detail-bar">
+      <div class="nav-cluster">
+        <button type="button" class="icon-btn" id="btn-back-grid">← 返回鸟瞰</button>
+        <button type="button" class="icon-btn" id="btn-prev-slide" title="上一页 (←)">◀</button>
+        <button type="button" class="icon-btn" id="btn-next-slide" title="下一页 (→)">▶</button>
+        <span class="detail-title" id="detail-title"></span>
+        <span class="detail-meta-pill" id="detail-badge"></span>
+        <span class="detail-meta-pill hidden" id="detail-cats"></span>
+      </div>
+
+      <div class="nav-cluster">
+        <button type="button" class="toggle-btn" id="btn-annotate-mode" title="开启 OOXML 元素智能吸附与框选批注">
+          ✎ 批注 <span class="pill-count" id="slide-ann-count">0</span>
+        </button>
+        <div class="seg" id="cmp-switch">
+          <button type="button" data-cmp="stack" class="active">并排</button>
+          <button type="button" data-cmp="flash">闪切</button>
+          <button type="button" data-cmp="slider">卷帘</button>
+          <button type="button" data-cmp="heatmap">差异高亮</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="subbar hidden" id="heatmap-controls">
+      <label>容差 <input type="range" id="hm-tol" min="0" max="30" value="6" /> <span id="hm-tol-val">6</span></label>
+      <label>高亮强度 <input type="range" id="hm-alpha" min="20" max="100" value="80" /> <span id="hm-alpha-val">80%</span></label>
+      <span class="hm-engine-pill" id="hm-engine">GPU</span>
+    </div>
+
+    <div class="stage-card" id="stage-card"></div>
+
+    <div class="ann-tray hidden" id="ann-tray">
+      <div class="ann-editor hidden" id="ann-editor">
+        <span class="ann-target-chip" id="ann-draft-target">坐标</span>
+        <input type="text" id="ann-input" placeholder="输入修改意见，回车保存到 annotations.json…" />
+        <button type="button" class="icon-btn primary" id="ann-save-btn">保存</button>
+        <button type="button" class="icon-btn" id="ann-cancel-btn">取消</button>
+      </div>
+      <div id="ann-list" class="ann-list"></div>
+    </div>
+  </section>
+</main>
+
+<div class="lightbox" id="lightbox">
+  <div class="lightbox-bar">
+    <span id="lb-title">1:1 高清精审</span>
+    <div class="topbar-group">
+      <button type="button" class="zoom-trigger" id="lb-toggle-1to1">1:1 原图</button>
+      <button type="button" class="zoom-trigger" id="lb-close">关闭 (Esc)</button>
+    </div>
+  </div>
+  <div class="lightbox-img-wrap" id="lb-img-wrap">
+    <img id="lb-img" alt="Zoomed slide" />
+  </div>
+</div>
+
+<!-- __INLINE_JS__ -->
+</body>
+</html>

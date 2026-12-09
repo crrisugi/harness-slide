@@ -1,0 +1,25 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments & packaging
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# Runtime preview / baseline caches
+.harness-slide/
+scratch/
+output/
+
+# OS & IDE metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Frontend build dependencies
+ui/node_modules/

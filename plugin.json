@@ -1,0 +1,12 @@
+{
+  "name": "harness-slide",
+  "displayName": "Harness Slide",
+  "version": "0.2.0",
+  "description": "Fidelity .pptx preview, cross-version visual & reading-order text diff, static layout linting, external-edit guards, and an interactive MCP App side-pane review workbench.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Preview this presentation and open the Slide Review side pane",
+    "Freeze a baseline for my deck, check layout lint issues, and guard against drift",
+    "Check for open Slide Review annotations or external PowerPoint edits before updating slides"
+  ]
+}
