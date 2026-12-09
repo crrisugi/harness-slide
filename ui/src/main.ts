@@ -11,7 +11,6 @@ import type {
   ChangeCategory,
   CompareMode,
   DeckCandidate,
-  LintIssueItem,
   ShapeHit,
   SlideItem,
   WorkbenchPayload,
@@ -44,7 +43,6 @@ let editorMode: "create" | "edit" | "reject" = "create";
 let rejectBaseNote = "";
 let heatmapTolerance = 6;
 let heatmapOpacity = 0.8;
-let lintPanelOpen = false;
 
 const imageCache = new Map<string, ImageCacheEntry>();
 const pendingImageLoads = new Map<string, Promise<ImageCacheEntry | null>>();
@@ -122,8 +120,6 @@ const elNextSlide = document.getElementById("btn-next-slide") as HTMLButtonEleme
 const elDetailTitle = document.getElementById("detail-title")!;
 const elDetailBadge = document.getElementById("detail-badge")!;
 const elDetailCats = document.getElementById("detail-cats")!;
-const elDetailLint = document.getElementById("detail-lint") as HTMLButtonElement;
-const elDetailLintPanel = document.getElementById("detail-lint-panel")!;
 const elAnnotateBtn = document.getElementById("btn-annotate-mode")!;
 const elSlideAnnCount = document.getElementById("slide-ann-count")!;
 const elCmpSwitch = document.getElementById("cmp-switch")!;
@@ -285,71 +281,6 @@ function getSlideChangeCategories(s: SlideItem): ChangeCategory[] {
     return s.prevChangeCategories ?? [];
   }
   return s.changeCategories;
-}
-
-function getLintIssuesForSlide(s: SlideItem): LintIssueItem[] {
-  if (!payload || s.afterIndex === null) return [];
-  return payload.lintIssues.filter((i) => i.slide_index === s.afterIndex && i.severity !== "info");
-}
-
-function formatLintRuleLabel(rule: string): string {
-  const map: Record<string, string> = {
-    SHAPE_OUT_OF_BOUNDS: "元素出界",
-    TEXT_OCCLUDED: "文字被遮挡",
-    SHAPE_TEXT_OVERLAP: "文本框重叠",
-    TEXT_OVERFLOW_RISK: "文本溢出风险",
-    FONT_TOO_SMALL: "字号过小",
-    HIGH_TEXT_DENSITY: "文本偏密",
-  };
-  return map[rule] ?? rule;
-}
-
-function formatLintTooltip(issues: LintIssueItem[]): string {
-  return issues
-    .map((i) => {
-      const sevLabel = i.severity === "error" ? "严重" : "警告";
-      const ruleLabel = formatLintRuleLabel(i.rule);
-      return `[${sevLabel}] ${ruleLabel}${i.shape_name ? ` (${i.shape_name})` : ""}: ${i.message}`;
-    })
-    .join("\n");
-}
-
-function renderLintDrawer(issues: LintIssueItem[]): void {
-  elDetailLintPanel.innerHTML = "";
-  if (!lintPanelOpen || issues.length === 0) {
-    elDetailLintPanel.classList.add("hidden");
-    return;
-  }
-  for (const iss of issues) {
-    const row = document.createElement("div");
-    row.className = `lint-item ${iss.severity === "error" ? "is-error" : "is-warn"}`;
-
-    const sev = document.createElement("span");
-    sev.className = "lint-sev";
-    sev.textContent = iss.severity === "error" ? "严重" : "警告";
-
-    const ruleEl = document.createElement("span");
-    ruleEl.className = "lint-rule";
-    ruleEl.textContent = formatLintRuleLabel(iss.rule);
-
-    row.appendChild(sev);
-    row.appendChild(ruleEl);
-
-    if (iss.shape_name) {
-      const shp = document.createElement("span");
-      shp.className = "lint-shape";
-      shp.textContent = iss.shape_name;
-      row.appendChild(shp);
-    }
-
-    const msg = document.createElement("span");
-    msg.className = "lint-msg";
-    msg.textContent = iss.message;
-    row.appendChild(msg);
-
-    elDetailLintPanel.appendChild(row);
-  }
-  elDetailLintPanel.classList.remove("hidden");
 }
 
 function getActiveSlides(): SlideItem[] {
@@ -656,16 +587,6 @@ function buildSlideCard(s: SlideItem): HTMLElement {
 
   const footMeta = document.createElement("span");
   footMeta.className = "card-foot-meta";
-
-  const slideLints = getLintIssuesForSlide(s);
-  if (slideLints.length > 0) {
-    const lintBadge = document.createElement("span");
-    const hasErr = slideLints.some((i) => i.severity === "error");
-    lintBadge.className = `lint-badge ${hasErr ? "is-error" : "is-warn"}`;
-    lintBadge.textContent = `⚠ ${slideLints.length}`;
-    lintBadge.title = formatLintTooltip(slideLints);
-    footMeta.appendChild(lintBadge);
-  }
 
   const cats = getSlideChangeCategories(s);
   const subEl = document.createElement("span");
@@ -1327,23 +1248,6 @@ function renderDetailView(): void {
     elDetailCats.classList.add("hidden");
   }
 
-  const slideLints = getLintIssuesForSlide(slide);
-  if (slideLints.length > 0) {
-    const hasErr = slideLints.some((i) => i.severity === "error");
-    elDetailLint.textContent = `⚠ ${slideLints.length} 排版告警 ${lintPanelOpen ? "▴" : "▾"}`;
-    elDetailLint.title = formatLintTooltip(slideLints);
-    elDetailLint.setAttribute("aria-expanded", String(lintPanelOpen));
-    elDetailLint.classList.toggle("is-error", hasErr);
-    elDetailLint.classList.toggle("is-warn", !hasErr);
-    elDetailLint.classList.remove("hidden");
-    renderLintDrawer(slideLints);
-  } else {
-    lintPanelOpen = false;
-    elDetailLint.setAttribute("aria-expanded", "false");
-    elDetailLint.classList.add("hidden");
-    elDetailLintPanel.classList.add("hidden");
-  }
-
   elAnnotateBtn.classList.toggle("pin-active", annotating);
   for (const btn of elCmpSwitch.querySelectorAll("button")) {
     btn.classList.toggle("active", btn.getAttribute("data-cmp") === compareMode);
@@ -1417,7 +1321,6 @@ elViewSwitch.addEventListener("click", (ev) => {
   const nextView = btn.getAttribute("data-view") as "grid" | "detail";
   if (nextView !== viewMode) {
     resetAnnEditor();
-    lintPanelOpen = false;
   }
   viewMode = nextView;
   if (viewMode === "detail" && !selectedSlideId) {
@@ -1519,7 +1422,6 @@ function applyIncomingPayload(incoming: WorkbenchPayload): void {
 
   if (incoming.mode === "empty") {
     resetAnnEditor();
-    lintPanelOpen = false;
     pickerOpen = true;
     viewMode = "grid";
     selectedSlideId = null;
@@ -1529,12 +1431,10 @@ function applyIncomingPayload(incoming: WorkbenchPayload): void {
     if (prevDeckKey && prevDeckKey === incoming.deckKey) {
       if (selectedSlideId && !incoming.slides.some((s) => s.id === selectedSlideId)) {
         resetAnnEditor();
-        lintPanelOpen = false;
         selectedSlideId = incoming.slides[0]?.id ?? null;
       }
     } else {
       resetAnnEditor();
-      lintPanelOpen = false;
       viewMode = "grid";
       selectedSlideId = incoming.slides[0]?.id ?? null;
     }
@@ -1608,21 +1508,8 @@ elDeckPathInput.addEventListener("keydown", (ev) => {
 
 elBackGrid.addEventListener("click", () => {
   resetAnnEditor();
-  lintPanelOpen = false;
   viewMode = "grid";
   render();
-});
-
-elDetailLint.addEventListener("click", () => {
-  const list = getDetailNavigationList();
-  const slide = list.find((s) => s.id === selectedSlideId);
-  if (!slide) return;
-  const slideLints = getLintIssuesForSlide(slide);
-  if (slideLints.length === 0) return;
-  lintPanelOpen = !lintPanelOpen;
-  elDetailLint.textContent = `⚠ ${slideLints.length} 排版告警 ${lintPanelOpen ? "▴" : "▾"}`;
-  elDetailLint.setAttribute("aria-expanded", String(lintPanelOpen));
-  renderLintDrawer(slideLints);
 });
 
 elPrevSlide.addEventListener("click", () => {
@@ -1630,7 +1517,6 @@ elPrevSlide.addEventListener("click", () => {
   const idx = list.findIndex((s) => s.id === selectedSlideId);
   if (idx > 0) {
     resetAnnEditor();
-    lintPanelOpen = false;
     selectedSlideId = list[idx - 1].id;
     renderDetailView();
   }
@@ -1641,7 +1527,6 @@ elNextSlide.addEventListener("click", () => {
   const idx = list.findIndex((s) => s.id === selectedSlideId);
   if (idx >= 0 && idx < list.length - 1) {
     resetAnnEditor();
-    lintPanelOpen = false;
     selectedSlideId = list[idx + 1].id;
     renderDetailView();
   }

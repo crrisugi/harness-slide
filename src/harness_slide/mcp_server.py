@@ -975,7 +975,7 @@ def _verify_slides_sync(
     title="Verify Slides Silently",
     description=(
         "Model-only silent verification against frozen baseline (pixel diff, unexpected_drift_slides, "
-        "reading-order text diffs, and layout lint) without refreshing or opening the side pane."
+        "reading-order text diffs, and advisory geometric layout lint for agent self-check) without refreshing or opening the side pane."
     ),
     meta=MODEL_ONLY_META,
 )

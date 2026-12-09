@@ -99,7 +99,7 @@ export interface WorkbenchPayload {
     moved: number;
     changed_total: number;
   };
-  lintIssues: LintIssueItem[];
+  lintIssues?: LintIssueItem[];
   annotations: AnnotationItem[];
   externalEdits: ExternalEditReport | null;
   missingFonts?: string[];

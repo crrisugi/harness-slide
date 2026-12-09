@@ -85,8 +85,9 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         assert "webgl2" in rc.content.lower()
         assert "get_slide_image" in rc.content
         assert "get_slide_shapes" in rc.content
-        assert "detail-lint" in rc.content
-        assert "lint-badge" in rc.content
+        assert "detail-lint" not in rc.content
+        assert "lint-badge" not in rc.content
+        assert "lint-drawer" not in rc.content
         assert "@container" in rc.content
         assert "确认打回" in rc.content or "\\u786e\\u8ba4\\u6253\\u56de" in rc.content.lower()
         assert "wait_for_deck_update" in rc.content
