@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from harness_slide.extract import validate_pptx_file
+
 _A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _FONT_TAGS = {
     f"{{{_A_NS}}}latin",
@@ -65,7 +67,7 @@ def _normalize_font_name(name: str) -> str:
 
 def extract_pptx_fonts(pptx_path: str | Path) -> list[str]:
     """Scan slide, layout, master, and theme XML inside a .pptx for referenced font families."""
-    path = Path(pptx_path).resolve()
+    path = validate_pptx_file(pptx_path)
     fonts: set[str] = set()
     with zipfile.ZipFile(path, "r") as zf:
         for member in zf.namelist():

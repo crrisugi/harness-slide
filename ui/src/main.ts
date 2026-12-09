@@ -85,6 +85,7 @@ const elAddressedNotesCount = document.getElementById("addressed-notes-count")!;
 const elSubmitNotes = document.getElementById("btn-submit-notes")!;
 const elOpenNotesCount = document.getElementById("open-notes-count")!;
 const elExtWarn = document.getElementById("external-warn")!;
+const elFontWarn = document.getElementById("font-warn")!;
 
 const elDeckPicker = document.getElementById("deck-picker")!;
 const elDeckPathInput = document.getElementById("deck-path-input") as HTMLInputElement;
@@ -421,6 +422,7 @@ function updateTopbarControls(): void {
     elAcceptAddressed.classList.add("hidden");
     elSubmitNotes.classList.add("hidden");
     elExtWarn.classList.add("hidden");
+    elFontWarn.classList.add("hidden");
     elDeckPicker.classList.toggle("hidden", !pickerOpen);
     return;
   }
@@ -452,6 +454,16 @@ function updateTopbarControls(): void {
     elExtWarn.classList.remove("hidden");
   } else {
     elExtWarn.classList.add("hidden");
+  }
+
+  const missingFonts = Array.isArray(payload.missingFonts) ? payload.missingFonts : [];
+  if (missingFonts.length > 0) {
+    const shown = missingFonts.slice(0, 4).join("、");
+    const extra = missingFonts.length > 4 ? ` 等 ${missingFonts.length} 项` : "";
+    elFontWarn.textContent = `⚠ 本机缺少文稿字体（${shown}${extra}），渲染可能出现自动替字与折行漂移风险。`;
+    elFontWarn.classList.remove("hidden");
+  } else {
+    elFontWarn.classList.add("hidden");
   }
 }
 

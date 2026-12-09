@@ -136,5 +136,6 @@ export interface WorkbenchPayload {
   lintIssues: LintIssueItem[];
   annotations: AnnotationItem[];
   externalEdits: ExternalEditReport | null;
+  missingFonts?: string[];
   slides: SlideItem[];
 }

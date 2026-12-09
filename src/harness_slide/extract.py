@@ -5,12 +5,16 @@ from __future__ import annotations
 import ast
 import hashlib
 import re
+import xml.etree.ElementTree as ET
+import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
+from pptx.exc import PackageNotFoundError
 
 from harness_slide.models import (
     ChartSummary,
@@ -603,13 +607,84 @@ def _extract_script_mappings(script_path: Path, slide_count: int) -> list[Source
     return mappings
 
 
+_OLE2_MAGIC = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"
+_ENCRYPTED_MARKERS = (
+    b"E\x00n\x00c\x00r\x00y\x00p\x00t\x00e\x00d\x00P\x00a\x00c\x00k\x00a\x00g\x00e",
+    b"E\x00n\x00c\x00r\x00y\x00p\x00t\x00i\x00o\x00n\x00I\x00n\x00f\x00o",
+)
+
+
+def validate_pptx_file(pptx_path: str | Path) -> Path:
+    """Validate that pptx_path exists, is a .pptx file, and has readable OOXML ZIP structure."""
+    path = Path(pptx_path).resolve()
+    if not path.exists():
+        raise FileNotFoundError(f"Presentation not found: {path}")
+    if not path.is_file():
+        raise ValueError(f"Expected a .pptx file, got directory or non-file path: {path}")
+    if path.suffix.lower() != ".pptx":
+        raise ValueError(
+            f"Unsupported presentation extension '{path.suffix or '(none)'}': expected a '.pptx' file ({path})."
+        )
+    if path.stat().st_size == 0:
+        raise ValueError(f"Corrupted .pptx file (empty 0-byte file): {path}")
+
+    with path.open("rb") as f:
+        header = f.read(65536)
+    if header.startswith(_OLE2_MAGIC):
+        if any(marker in header for marker in _ENCRYPTED_MARKERS):
+            raise ValueError(
+                f"Encrypted or password-protected .pptx file is not supported: {path}. "
+                "Remove password protection in PowerPoint/WPS and retry."
+            )
+        raise ValueError(
+            f"Unsupported binary Office container (legacy .ppt or encrypted file) with .pptx extension: {path}. "
+            "Save as an unencrypted .pptx (OOXML) file and retry."
+        )
+
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            names = zf.namelist()
+            lower_map = {n.lower(): n for n in names}
+            ct_name = lower_map.get("[content_types].xml")
+            pres_name = lower_map.get("ppt/presentation.xml")
+            if pres_name is None:
+                for lname, orig in lower_map.items():
+                    if lname.endswith("/presentation.xml"):
+                        pres_name = orig
+                        break
+            if ct_name is None or pres_name is None:
+                raise ValueError(
+                    f"Invalid .pptx OOXML structure (missing '[Content_Types].xml' or 'ppt/presentation.xml'): {path}"
+                )
+            try:
+                ET.fromstring(zf.read(ct_name))
+                ET.fromstring(zf.read(pres_name))
+            except RuntimeError as exc:
+                if "encrypt" in str(exc).lower():
+                    raise ValueError(f"Encrypted .pptx archive is not supported: {path}") from None
+                raise ValueError(
+                    f"Corrupted or truncated .pptx file (failed to read OOXML package contents): {path}"
+                ) from None
+            except (zipfile.BadZipFile, KeyError, zlib.error, EOFError, ET.ParseError, OSError):
+                raise ValueError(
+                    f"Corrupted or truncated .pptx file (failed to read OOXML package contents): {path}"
+                ) from None
+    except (zipfile.BadZipFile, OSError, EOFError, zlib.error):
+        raise ValueError(f"Corrupted or truncated .pptx file (invalid ZIP archive): {path}") from None
+
+    return path
+
+
 def extract_deck_snapshot(
     pptx_path: str | Path,
     script_path: str | Path | None = None,
 ) -> DeckSnapshot:
     """Extract a complete structured DeckSnapshot from a .pptx file."""
-    path = Path(pptx_path).resolve()
-    prs = Presentation(str(path))
+    path = validate_pptx_file(pptx_path)
+    try:
+        prs = Presentation(str(path))
+    except (zipfile.BadZipFile, PackageNotFoundError, KeyError, ET.ParseError, OSError) as exc:
+        raise ValueError(f"Corrupted or unreadable .pptx presentation '{path}': {exc}") from None
     slide_w_in = _emu_to_in(prs.slide_width)
     slide_h_in = _emu_to_in(prs.slide_height)
     section_map, native_sections = _extract_section_map(prs)

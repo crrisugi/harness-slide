@@ -25,7 +25,7 @@ from harness_slide.bundle import (
     build_mcp_workbench_payload,
     encode_png_to_webp_data_uri,
 )
-from harness_slide.extract import extract_deck_snapshot
+from harness_slide.extract import extract_deck_snapshot, validate_pptx_file
 from harness_slide.lint import filter_new_lint_issues, lint_deck
 from harness_slide.models import (
     FOOTER_IGNORE_REGION,
@@ -37,8 +37,10 @@ from harness_slide.models import (
 from harness_slide.pixel_diff import classify_shape_changes, compute_pixel_diff
 from harness_slide.render import BackendChoice, get_renderer
 from harness_slide.render.base import Renderer, slide_png_filename
+from harness_slide.render.fonts import audit_deck_fonts
 from harness_slide.state import (
     CompareMode,
+    _atomic_write_text,
     default_state_dir,
     delete_annotation,
     detect_external_edits,
@@ -121,23 +123,13 @@ class _ServerRuntime:
         return {"latest_deck_key": None, "decks": {}}
 
     def _write_registry_unlocked(self, reg: dict[str, Any]) -> None:
-        rp = self.registry_path
-        rp.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=".reg.", suffix=".tmp", dir=str(rp.parent))
-        tmp_path = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(reg, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_path, rp)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
+        _atomic_write_text(self.registry_path, json.dumps(reg, ensure_ascii=False, indent=2))
 
     def register_deck(self, deck_key: str, entry: dict[str, Any], payload: dict[str, Any]) -> None:
         with self._lock:
             reg = self._read_registry_unlocked()
             payload_path = self._data_dir / f"payload_{deck_key}.json"
-            payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            _atomic_write_text(payload_path, json.dumps(payload, ensure_ascii=False))
             entry = dict(entry)
             entry["last_payload_path"] = str(payload_path)
             entry["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -265,6 +257,7 @@ def _empty_workbench_result() -> CallToolResult:
         "lintIssues": [],
         "annotations": [],
         "externalEdits": None,
+        "missingFonts": [],
         "slides": [],
     }
     return CallToolResult(
@@ -301,6 +294,13 @@ def _format_workbench_summary(payload: dict[str, Any]) -> str:
     ext = payload.get("externalEdits")
     if ext and ext.get("detected"):
         bits.append(f"WARNING: External disk edit detected ({ext.get('reason')}).")
+    missing_fonts = payload.get("missingFonts") or []
+    if missing_fonts:
+        shown = ", ".join(str(f) for f in missing_fonts[:5])
+        suffix = f" (+{len(missing_fonts) - 5} more)" if len(missing_fonts) > 5 else ""
+        bits.append(
+            f"WARNING: Missing host font(s) [{shown}{suffix}] — risk of line-wrap/layout drift during rendering."
+        )
     if slides:
         ledger_bits = [f"{sl.get('id', '?')} \"{str(sl.get('title') or '').strip()[:36]}\"" for sl in slides[:40]]
         bits.append("Slides: " + " | ".join(ledger_bits) + (" ..." if len(slides) > 40 else ""))
@@ -353,8 +353,16 @@ def _open_workbench_sync(
             payload = json.loads(p_path.read_text(encoding="utf-8"))
             sdir = Path(entry["state_dir"])
             payload["annotations"] = [a.to_dict() for a in load_annotations(sdir)]
-            if (sdir / "manifest.json").exists():
+            manifest_file = sdir / "manifest.json"
+            if manifest_file.exists():
                 payload["externalEdits"] = detect_external_edits(deck_on_disk, state_dir=sdir).to_dict()
+                if "missingFonts" not in payload:
+                    try:
+                        m_data = json.loads(manifest_file.read_text(encoding="utf-8"))
+                        payload["missingFonts"] = list(m_data.get("missing_fonts") or [])
+                    except Exception:
+                        payload["missingFonts"] = []
+            payload.setdefault("missingFonts", [])
             return CallToolResult(
                 content=[TextContent(type="text", text=_format_workbench_summary(payload))],
                 structuredContent=payload,
@@ -373,9 +381,7 @@ def _open_workbench_sync(
             backend=backend,
         )
 
-    src = Path(cleaned_path).resolve()
-    if not src.exists():
-        raise FileNotFoundError(f"Presentation not found: {src}")
+    src = validate_pptx_file(cleaned_path)
 
     sdir = Path(state_dir).resolve() if state_dir else default_state_dir(src)
     sdir.mkdir(parents=True, exist_ok=True)
@@ -385,11 +391,13 @@ def _open_workbench_sync(
     # Mode 1: Explicit 2-version comparison
     if before_pptx_path:
         before_cleaned = _clean_pptx_path(before_pptx_path) or before_pptx_path
-        before_src = Path(before_cleaned).resolve()
-        if not before_src.exists():
-            raise FileNotFoundError(f"Before presentation not found: {before_src}")
+        before_src = validate_pptx_file(before_cleaned)
         before_deck = extract_deck_snapshot(before_src)
         after_deck = extract_deck_snapshot(src, script_path=script_path)
+        try:
+            missing_fonts = list(audit_deck_fonts(src).missing_fonts)
+        except Exception:
+            missing_fonts = []
         alignments = align_decks(before_deck, after_deck)
 
         b_dir = sdir / "diff_before_renders"
@@ -439,6 +447,7 @@ def _open_workbench_sync(
             before_pngs=b_res.exported_paths,
             after_pngs=a_res.exported_paths,
             annotations=annotations,
+            missing_fonts=missing_fonts,
         )
         _RUNTIME.register_deck(
             deck_key,
@@ -460,6 +469,7 @@ def _open_workbench_sync(
     # Mode 2: Frozen baseline exists -> non-publishing sync view
     manifest_path = sdir / "manifest.json"
     if manifest_path.exists():
+        ext_report = detect_external_edits(src, state_dir=sdir)
         res = sync_deck(
             pptx_path=src,
             state_dir=sdir,
@@ -485,6 +495,8 @@ def _open_workbench_sync(
             after_pngs=after_pngs,
             prev_overlay=res.prev_overlay,
             annotations=annotations,
+            external_edits=ext_report,
+            missing_fonts=res.missing_fonts,
             publish_count=res.publish_count,
         )
         _RUNTIME.register_deck(
@@ -529,6 +541,7 @@ def _open_workbench_sync(
         after_pngs=exported_paths,
         lint_issues=lint_issues,
         annotations=annotations,
+        missing_fonts=freeze_res.missing_fonts,
     )
     _RUNTIME.register_deck(
         deck_key,
@@ -598,12 +611,11 @@ def _publish_review_sync(
     script_path: str | None = None,
     backend: BackendChoice = "auto",
 ) -> CallToolResult:
-    if not pptx_path:
+    cleaned = _clean_pptx_path(pptx_path)
+    if not cleaned:
         return _open_workbench_sync()
 
-    src = Path(pptx_path).resolve()
-    if not src.exists():
-        raise FileNotFoundError(f"Presentation not found: {src}")
+    src = validate_pptx_file(cleaned)
 
     sdir = Path(state_dir).resolve() if state_dir else default_state_dir(src)
     renderer = _RUNTIME.get_warm_renderer(backend)
@@ -638,6 +650,7 @@ def _publish_review_sync(
         after_pngs=after_pngs,
         prev_overlay=res.prev_overlay,
         annotations=annotations,
+        missing_fonts=res.missing_fonts,
         publish_count=res.publish_count,
     )
     _RUNTIME.register_deck(
@@ -694,9 +707,7 @@ def _verify_slides_sync(
     backend: BackendChoice = "auto",
 ) -> CallToolResult:
     cleaned = _clean_pptx_path(pptx_path) or pptx_path
-    src = Path(cleaned).resolve()
-    if not src.exists():
-        raise FileNotFoundError(f"Presentation not found: {src}")
+    src = validate_pptx_file(cleaned)
 
     sdir = Path(state_dir).resolve() if state_dir else default_state_dir(src)
     renderer = _RUNTIME.get_warm_renderer(backend)
@@ -804,7 +815,7 @@ def _check_pre_edit_status_sync(
     state_dir: str | None = None,
     expected_slide_count: int | None = None,
 ) -> CallToolResult:
-    src = Path(_clean_pptx_path(pptx_path) or pptx_path).resolve()
+    src = validate_pptx_file(_clean_pptx_path(pptx_path) or pptx_path)
     sdir = Path(state_dir).resolve() if state_dir else default_state_dir(src)
     ext = detect_external_edits(src, state_dir=sdir, expected_slide_count=expected_slide_count)
     open_anns = get_open_annotations(sdir)

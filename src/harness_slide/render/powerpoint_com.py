@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import atexit
+import csv
 import ctypes
 import gc
+import io
 import os
 import queue
 import subprocess
@@ -41,17 +43,19 @@ def _list_process_pids(image_name: str) -> set[int]:
             ["tasklist", "/FI", f"IMAGENAME eq {image_name}", "/FO", "CSV", "/NH"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=5,
             check=False,
         )
         pids: set[int] = set()
-        for line in (proc.stdout or "").splitlines():
-            line = line.strip()
-            if not line or "INFO:" in line:
+        target_name = image_name.strip().lower()
+        for row in csv.reader(io.StringIO(proc.stdout or "")):
+            if len(row) < 2:
                 continue
-            parts = [p.strip().strip('"') for p in line.split(",")]
-            if len(parts) >= 2 and parts[0].lower() == image_name.lower() and parts[1].isdigit():
-                pids.add(int(parts[1]))
+            proc_name = row[0].strip().lower()
+            pid_str = row[1].strip()
+            if proc_name == target_name and pid_str.isdigit():
+                pids.add(int(pid_str))
         return pids
     except Exception:
         return set()

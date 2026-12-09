@@ -239,6 +239,7 @@ def build_mcp_workbench_payload(
     lint_issues: Sequence[LintIssue] = (),
     annotations: Sequence[AnnotationItem] = (),
     external_edits: ExternalEditReport | None = None,
+    missing_fonts: Sequence[str] = (),
     publish_count: int = 0,
 ) -> dict[str, Any]:
     """Assemble a < 1 MiB image-free metadata payload for the MCP App aux_pane workbench."""
@@ -369,6 +370,7 @@ def build_mcp_workbench_payload(
         "lintIssues": lint_list[:100],
         "annotations": [a.to_dict() for a in annotations],
         "externalEdits": external_edits.to_dict() if external_edits else None,
+        "missingFonts": list(missing_fonts),
         "slides": slides_payload,
     }
 

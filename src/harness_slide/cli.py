@@ -383,6 +383,11 @@ def _cmd_freeze(args: argparse.Namespace) -> int:
         print(f"[harness-slide] Frozen baseline ({res.slide_count} slides, {res.backend})")
         print(f"  - state_dir: {res.state_dir}")
         print(f"  - hash: {res.baseline_hash[:16]}")
+        if res.missing_fonts:
+            print(
+                f"  [warn] Missing host font(s) (risk of line-wrap drift): {', '.join(res.missing_fonts)}",
+                file=sys.stderr,
+            )
     return 0
 
 
