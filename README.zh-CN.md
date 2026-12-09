@@ -14,7 +14,11 @@
 </div>
 
 <p align="center">
-  <img src="assets/hero_workbench.png" alt="harness-slide 在 AI Agent Harness 中运行效果：左侧 Agent 对话与右侧侧边栏审片工作台实时联动" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero_workbench_dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/hero_workbench_light.png" />
+    <img src="assets/hero_workbench_light.png" alt="harness-slide 在 AI Agent Harness 中运行效果：左侧 Agent 对话与右侧侧边栏审片工作台实时联动" width="100%" />
+  </picture>
 </p>
 
 ---

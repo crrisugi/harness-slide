@@ -14,7 +14,11 @@
 </div>
 
 <p align="center">
-  <img src="assets/hero_workbench.png" alt="harness-slide running inside an AI Agent Harness with Agent Chat on the left and the Slide Review side pane on the right" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero_workbench_dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/hero_workbench_light.png" />
+    <img src="assets/hero_workbench_light.png" alt="harness-slide running inside an AI Agent Harness with Agent Chat on the left and the Slide Review side pane on the right" width="100%" />
+  </picture>
 </p>
 
 ---
