@@ -17,6 +17,7 @@
     </button>
 
     <div class="hs-well" id="col-switch">
+      <button type="button" data-cols="1">1列</button>
       <button type="button" data-cols="2" class="active">2列</button>
       <button type="button" data-cols="3">3列</button>
       <button type="button" data-cols="4">4列</button>
@@ -135,14 +136,30 @@
 
       <div class="ann-tray hidden" id="ann-tray">
         <div class="ann-head" id="ann-head">
-          <span id="ann-head-label">本页批注</span>
+          <span class="ann-head-left">
+            <span id="ann-head-label">本页批注</span>
+            <span class="ann-head-hint hidden" id="ann-head-hint"></span>
+          </span>
           <span class="ann-head-count" id="ann-head-count">0</span>
         </div>
         <div class="ann-editor hidden" id="ann-editor">
-          <span class="ann-target-chip" id="ann-draft-target">坐标</span>
-          <input type="text" id="ann-input" placeholder="输入修改意见，回车保存…" />
-          <button type="button" class="hs-cta hs-btn-xs" id="ann-save-btn">保存</button>
-          <button type="button" class="hs-pill hs-btn-xs" id="ann-cancel-btn">取消</button>
+          <div class="ann-editor-row">
+            <span class="ann-target-chip" id="ann-draft-target">坐标</span>
+            <input type="text" id="ann-input" placeholder="输入修改意见，回车保存…" />
+            <button type="button" class="hs-cta hs-btn-xs" id="ann-save-btn">保存</button>
+            <button type="button" class="hs-pill hs-btn-xs" id="ann-cancel-btn">取消</button>
+          </div>
+          <div class="ann-presets-bar" id="ann-presets-bar">
+            <div class="ann-presets-list" id="ann-presets-list"></div>
+            <button type="button" class="hs-ghost-circle ann-preset-toggle" id="btn-preset-manage" title="自定义快捷批注短语">
+              <svg class="hs-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            </button>
+          </div>
+          <div class="ann-preset-mgr hidden" id="ann-preset-mgr">
+            <input type="text" id="ann-preset-new" maxlength="40" placeholder="输入自定义短语，回车添加…" />
+            <button type="button" class="hs-pill hs-btn-xs" id="btn-preset-add">添加</button>
+            <button type="button" class="hs-ghost-text" id="btn-preset-reset">重置</button>
+          </div>
         </div>
         <div class="ann-empty-hint hidden" id="ann-empty-hint"></div>
         <div id="ann-list" class="ann-list"></div>
@@ -162,6 +179,8 @@
     </footer>
   </section>
 </main>
+
+<div class="hs-toast hidden" id="hs-toast" role="status" aria-live="polite"></div>
 
 <div class="lightbox" id="lightbox">
   <div class="lightbox-bar">

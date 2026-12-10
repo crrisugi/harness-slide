@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import math
 import re
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ from typing import Any
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
 from pptx.exc import PackageNotFoundError
+from pptx.shapes.shapetree import BaseShapeFactory
 
 from harness_slide.models import (
     ChartSummary,
@@ -31,6 +34,13 @@ EMU_PER_INCH = 914400.0
 P14_NS = "http://schemas.microsoft.com/office/powerpoint/2010/main"
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+DGM_NS = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+DSP_NS = "http://schemas.microsoft.com/office/drawing/2008/diagram"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+_SHAPE_LOCAL_TAGS = {"sp", "grpSp", "graphicFrame", "cxnSp", "pic"}
 
 _DECORATION_RE = re.compile(r"^[\s\d\W_→←↑↓↔⇒⇐•·—–\-|/\\+=×✓✗★☆●○■□▲△▼▽◆◇※§#]+$")
 _PAGE_NUM_RE = re.compile(
@@ -96,8 +106,45 @@ def _extract_section_map(prs: Presentation) -> tuple[dict[int, str], list[str]]:
     return section_map, ordered_sections
 
 
-def _extract_font_size_pt(shape: Any) -> float | None:
-    """Return representative maximum font size (pt) across non-empty runs/paragraphs."""
+def _find_placeholder_source(shape: Any, slide: Any | None) -> Any | None:
+    """Find matching placeholder on slide_layout or slide_master for inherited geometry/style."""
+    if slide is None or not getattr(shape, "is_placeholder", False):
+        return None
+    try:
+        ph_fmt = shape.placeholder_format
+        ph_idx = ph_fmt.idx if ph_fmt is not None else None
+        ph_type = ph_fmt.type if ph_fmt is not None else None
+    except Exception:
+        return None
+
+    layout = getattr(slide, "slide_layout", None)
+    containers: list[Any] = []
+    if layout is not None:
+        containers.append(getattr(layout, "placeholders", ()))
+        master = getattr(layout, "slide_master", None)
+        if master is not None:
+            containers.append(getattr(master, "placeholders", ()))
+
+    for phs in containers:
+        if ph_idx is not None:
+            for cand in phs:
+                try:
+                    if cand.placeholder_format.idx == ph_idx:
+                        return cand
+                except Exception:
+                    continue
+        if ph_type is not None:
+            for cand in phs:
+                try:
+                    if cand.placeholder_format.type == ph_type:
+                        return cand
+                except Exception:
+                    continue
+    return None
+
+
+def _extract_font_size_pt(shape: Any, slide: Any | None = None) -> float | None:
+    """Return representative maximum font size (pt) across runs, paragraphs, or inherited layout/master styles."""
     if not getattr(shape, "has_text_frame", False):
         return None
     sizes: list[float] = []
@@ -121,7 +168,140 @@ def _extract_font_size_pt(shape: Any) -> float | None:
             sz = el.get("sz")
             if sz and sz.isdigit():
                 sizes.append(int(sz) / 100.0)
-    return max(sizes) if sizes else None
+    if sizes:
+        return max(sizes)
+
+    # Inherit from layout/master placeholder lstStyle or master txStyles
+    ph_src = _find_placeholder_source(shape, slide)
+    if ph_src is not None:
+        for tag in (f"{{{A_NS}}}defRPr", f"{{{A_NS}}}rPr"):
+            for el in ph_src._element.iter(tag):
+                sz = el.get("sz")
+                if sz and sz.isdigit():
+                    sizes.append(int(sz) / 100.0)
+        if sizes:
+            return max(sizes)
+
+    if slide is not None:
+        try:
+            master = slide.slide_layout.slide_master
+            tx_styles = master._element.find(f"{{{P_NS}}}txStyles")
+            if tx_styles is not None:
+                ph_type = _get_placeholder_type(shape)
+                style_tag = "otherStyle"
+                if ph_type in _TITLE_PLACEHOLDERS or ph_type == PP_PLACEHOLDER.SUBTITLE:
+                    style_tag = "titleStyle"
+                elif ph_type is not None:
+                    style_tag = "bodyStyle"
+                style_el = tx_styles.find(f"{{{P_NS}}}{style_tag}")
+                if style_el is not None:
+                    for el in style_el.iter(f"{{{A_NS}}}defRPr"):
+                        sz = el.get("sz")
+                        if sz and sz.isdigit():
+                            return int(sz) / 100.0
+        except Exception:
+            pass
+    return None
+
+
+def _extract_xml_paragraphs_text(root: Any) -> str:
+    """Extract cleaned text from <a:p> paragraphs including DrawingML <a:t> and OMML math <m:t>."""
+    if root is None:
+        return ""
+    paras = list(root.iter(f"{{{A_NS}}}p"))
+    if paras:
+        lines: list[str] = []
+        for p in paras:
+            chunks: list[str] = []
+            for el in p.iter():
+                if el.tag in (f"{{{A_NS}}}t", f"{{{M_NS}}}t") and el.text:
+                    chunks.append(el.text)
+            line = "".join(chunks).strip()
+            if line:
+                lines.append(line)
+        return _clean_text("\n".join(lines))
+    chunks = [el.text for el in root.iter() if el.tag in (f"{{{A_NS}}}t", f"{{{M_NS}}}t") and el.text]
+    return _clean_text("".join(chunks))
+
+
+def _extract_shape_text(shp: Any) -> str:
+    """Extract shape text including text_frame content and OMML math (<m:t>) fallback."""
+    el = getattr(shp, "_element", None)
+    has_math = el is not None and next(el.iter(f"{{{M_NS}}}t"), None) is not None
+    tf_text = ""
+    if getattr(shp, "has_text_frame", False):
+        try:
+            tf_text = _clean_text(shp.text_frame.text)
+        except Exception:
+            tf_text = ""
+    if tf_text and not has_math:
+        return tf_text
+    if el is not None:
+        xml_text = _extract_xml_paragraphs_text(el)
+        if xml_text:
+            return xml_text
+    return tf_text
+
+
+def estimate_text_height_in(text: str, width_in: float, font_size_pt: float) -> float:
+    """Conservative visual line-wrap height estimate for mixed CJK/Latin text."""
+    usable_w_pt = max(12.0, (width_in - 0.14) * 72.0)
+    total_lines = 0
+    for para in text.split("\n"):
+        if not para.strip():
+            total_lines += 1
+            continue
+        em_units = 0.0
+        for ch in para:
+            code = ord(ch)
+            is_cjk = (
+                0x4E00 <= code <= 0x9FFF
+                or 0x3400 <= code <= 0x4DBF
+                or 0xF900 <= code <= 0xFAFF
+                or 0x3000 <= code <= 0x303F
+                or 0xFF00 <= code <= 0xFFEF
+            )
+            em_units += 1.02 if is_cjk else 0.56
+        line_px = em_units * font_size_pt
+        total_lines += max(1, math.ceil(line_px / usable_w_pt))
+    line_height_in = (font_size_pt * 1.22) / 72.0
+    return total_lines * line_height_in + 0.08
+
+
+def _compute_hit_vertical_bounds(
+    shp: Any,
+    text: str,
+    abs_t: float,
+    abs_w: float,
+    abs_h: float,
+    font_pt: float | None,
+    slide_h_in: float,
+) -> tuple[float | None, float | None]:
+    """Compute expanded vertical hit-test bounds when visual text overflows declared OOXML box height."""
+    if not text.strip() or abs_w <= 0.1 or slide_h_in <= 0.0:
+        return None, None
+    est_h = estimate_text_height_in(text, abs_w, font_pt or 14.0)
+    if abs_h > 0.02 and est_h <= abs_h * 1.15:
+        return None, None
+
+    anchor = "t"
+    try:
+        el = getattr(shp, "_element", None)
+        body_pr = el.find(f".//{{{A_NS}}}bodyPr") if el is not None else None
+        if body_pr is not None and body_pr.get("anchor"):
+            anchor = str(body_pr.get("anchor"))
+    except Exception:
+        pass
+
+    hit_h = max(abs_h, min(est_h, slide_h_in))
+    if anchor == "b":
+        hit_t = max(0.0, abs_t + abs_h - hit_h)
+    elif anchor == "ctr":
+        hit_t = max(0.0, abs_t + (abs_h - hit_h) / 2.0)
+    else:
+        hit_t = max(0.0, abs_t)
+    hit_h = min(hit_h, max(0.01, slide_h_in - hit_t))
+    return hit_t / slide_h_in, hit_h / slide_h_in
 
 
 def _get_placeholder_type(shape: Any) -> Any | None:
@@ -209,6 +389,246 @@ def _extract_shape_style_sig(shape: Any) -> str:
     return "|".join(parts)
 
 
+@dataclass(frozen=True)
+class Transform2D:
+    """2D affine transform matrix [a b tx; c d ty; 0 0 1] in slide inch coordinates."""
+
+    a: float = 1.0
+    b: float = 0.0
+    tx: float = 0.0
+    c: float = 0.0
+    d: float = 1.0
+    ty: float = 0.0
+
+    @classmethod
+    def identity(cls) -> Transform2D:
+        return cls()
+
+    def compose(self, inner: Transform2D) -> Transform2D:
+        return Transform2D(
+            a=self.a * inner.a + self.b * inner.c,
+            b=self.a * inner.b + self.b * inner.d,
+            tx=self.a * inner.tx + self.b * inner.ty + self.tx,
+            c=self.c * inner.a + self.d * inner.c,
+            d=self.c * inner.b + self.d * inner.d,
+            ty=self.c * inner.tx + self.d * inner.ty + self.ty,
+        )
+
+    def apply_point(self, x: float, y: float) -> tuple[float, float]:
+        return (self.a * x + self.b * y + self.tx, self.c * x + self.d * y + self.ty)
+
+    def rect_aabb(self, x: float, y: float, w: float, h: float) -> tuple[float, float, float, float]:
+        corners = (
+            self.apply_point(x, y),
+            self.apply_point(x + w, y),
+            self.apply_point(x, y + h),
+            self.apply_point(x + w, y + h),
+        )
+        xs = [p[0] for p in corners]
+        ys = [p[1] for p in corners]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        return (min_x, min_y, max(0.0, max_x - min_x), max(0.0, max_y - min_y))
+
+
+def _read_xfrm_element(xfrm_el: Any) -> tuple[float, float, float, float, float, bool, bool] | None:
+    """Parse (x_in, y_in, w_in, h_in, rot_deg, flip_h, flip_v) from an <a:xfrm>/<p:xfrm> element."""
+    if xfrm_el is None:
+        return None
+    off = xfrm_el.find(f"{{{A_NS}}}off")
+    ext = xfrm_el.find(f"{{{A_NS}}}ext")
+    if off is None or ext is None:
+        return None
+    raw_rot = xfrm_el.get("rot")
+    rot_deg = (int(raw_rot) / 60000.0) if raw_rot and raw_rot.lstrip("-").isdigit() else 0.0
+    flip_h = xfrm_el.get("flipH") in ("1", "true")
+    flip_v = xfrm_el.get("flipV") in ("1", "true")
+    return (
+        _emu_to_in(int(off.get("x", 0))),
+        _emu_to_in(int(off.get("y", 0))),
+        _emu_to_in(int(ext.get("cx", 0))),
+        _emu_to_in(int(ext.get("cy", 0))),
+        rot_deg,
+        flip_h,
+        flip_v,
+    )
+
+
+def _local_box_transform(
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    rot_deg: float,
+    flip_h: bool,
+    flip_v: bool,
+) -> Transform2D:
+    if abs(rot_deg) < 1e-6 and not flip_h and not flip_v:
+        return Transform2D.identity()
+    cx = x + w / 2.0
+    cy = y + h / 2.0
+    sx = -1.0 if flip_h else 1.0
+    sy = -1.0 if flip_v else 1.0
+    rad = math.radians(rot_deg)
+    cos_r = math.cos(rad)
+    sin_r = math.sin(rad)
+    # R * S centered at (cx, cy)
+    a = cos_r * sx
+    b = -sin_r * sy
+    c = sin_r * sx
+    d = cos_r * sy
+    tx = cx - (a * cx + b * cy)
+    ty = cy - (c * cx + d * cy)
+    return Transform2D(a=a, b=b, tx=tx, c=c, d=d, ty=ty)
+
+
+def compose_group_transform(parent_xfrm: Transform2D, group_shape: Any) -> Transform2D:
+    """Compose a group's chOff/chExt -> off/ext scaling and group rotation/flip onto parent_xfrm."""
+    try:
+        grp_sp_pr = group_shape._element.find(f"{{{P_NS}}}grpSpPr")
+        xfrm = grp_sp_pr.find(f"{{{A_NS}}}xfrm") if grp_sp_pr is not None else None
+        geom = _read_xfrm_element(xfrm)
+        if geom is not None and xfrm is not None:
+            gx, gy, gex, gey, grot, gfh, gfv = geom
+            ch_off = xfrm.find(f"{{{A_NS}}}chOff")
+            ch_ext = xfrm.find(f"{{{A_NS}}}chExt")
+            if ch_off is not None and ch_ext is not None:
+                gchx = _emu_to_in(int(ch_off.get("x", 0)))
+                gchy = _emu_to_in(int(ch_off.get("y", 0)))
+                gchex = _emu_to_in(int(ch_ext.get("cx", 0)))
+                gchey = _emu_to_in(int(ch_ext.get("cy", 0)))
+                sx = (gex / gchex) if gchex > 0 else 1.0
+                sy = (gey / gchey) if gchey > 0 else 1.0
+                scale_t = Transform2D(
+                    a=sx,
+                    b=0.0,
+                    tx=gx - gchx * sx,
+                    c=0.0,
+                    d=sy,
+                    ty=gy - gchy * sy,
+                )
+                grp_rot_t = _local_box_transform(gx, gy, gex, gey, grot, gfh, gfv)
+                return parent_xfrm.compose(grp_rot_t).compose(scale_t)
+    except Exception:
+        pass
+    raw_l = _emu_to_in(getattr(group_shape, "left", 0))
+    raw_t = _emu_to_in(getattr(group_shape, "top", 0))
+    return parent_xfrm.compose(Transform2D(tx=raw_l, ty=raw_t))
+
+
+def _find_xfrm_for_shape(shp: Any) -> Any | None:
+    el = getattr(shp, "_element", None)
+    if el is None:
+        return None
+    for child in el:
+        if child.tag.endswith("}spPr"):
+            xf = child.find(f"{{{A_NS}}}xfrm")
+            if xf is not None:
+                return xf
+    xf_direct = el.find(f"{{{P_NS}}}xfrm")
+    if xf_direct is not None:
+        return xf_direct
+    return el.find(f"{{{A_NS}}}xfrm")
+
+
+def resolve_shape_local_geom(
+    shp: Any,
+    slide: Any | None = None,
+) -> tuple[float, float, float, float, float, bool, bool]:
+    """Resolve shape local (x, y, w, h, rot_deg, flip_h, flip_v), falling back to layout/master placeholder."""
+    rot_deg = 0.0
+    flip_h = False
+    flip_v = False
+    xf_geom = _read_xfrm_element(_find_xfrm_for_shape(shp))
+    if xf_geom is not None:
+        x, y, w, h, rot_deg, flip_h, flip_v = xf_geom
+    else:
+        x = _emu_to_in(getattr(shp, "left", 0))
+        y = _emu_to_in(getattr(shp, "top", 0))
+        w = _emu_to_in(getattr(shp, "width", 0))
+        h = _emu_to_in(getattr(shp, "height", 0))
+
+    if w <= 0.01 and h <= 0.01:
+        px = _emu_to_in(getattr(shp, "left", 0))
+        py = _emu_to_in(getattr(shp, "top", 0))
+        pw = _emu_to_in(getattr(shp, "width", 0))
+        ph = _emu_to_in(getattr(shp, "height", 0))
+        if pw > 0.01 or ph > 0.01:
+            x, y, w, h = px, py, pw, ph
+        elif slide is not None and getattr(shp, "is_placeholder", False):
+            ph_src = _find_placeholder_source(shp, slide)
+            if ph_src is not None:
+                ph_xf = _read_xfrm_element(_find_xfrm_for_shape(ph_src))
+                if ph_xf is not None:
+                    return ph_xf
+                return (
+                    _emu_to_in(getattr(ph_src, "left", 0)),
+                    _emu_to_in(getattr(ph_src, "top", 0)),
+                    _emu_to_in(getattr(ph_src, "width", 0)),
+                    _emu_to_in(getattr(ph_src, "height", 0)),
+                    0.0,
+                    False,
+                    False,
+                )
+    return x, y, w, h, rot_deg, flip_h, flip_v
+
+
+def transform_shape_aabb(
+    shp: Any,
+    parent_xfrm: Transform2D,
+    slide: Any | None = None,
+) -> tuple[float, float, float, float]:
+    """Compute axis-aligned bounding box in slide inches after rotation, flip, and ancestor group transforms."""
+    lx, ly, lw, lh, rot_deg, flip_h, flip_v = resolve_shape_local_geom(shp, slide=slide)
+    local_t = _local_box_transform(lx, ly, lw, lh, rot_deg, flip_h, flip_v)
+    return parent_xfrm.compose(local_t).rect_aabb(lx, ly, lw, lh)
+
+
+def iter_container_shapes(shapes_collection: Any) -> list[Any]:
+    """Iterate direct child shapes in spTree/grpSp, unwrapping <mc:AlternateContent> Choice/Fallback."""
+    existing = list(shapes_collection)
+    container = getattr(shapes_collection, "_spTree", None)
+    if container is None:
+        container = getattr(shapes_collection, "_grpSp", None)
+    parent = getattr(shapes_collection, "_parent", None)
+    if container is None or parent is None:
+        return existing
+
+    by_el = {getattr(s, "_element", None): s for s in existing}
+    out: list[Any] = []
+    for child in container:
+        local = child.tag.rsplit("}", 1)[-1]
+        if local in _SHAPE_LOCAL_TAGS:
+            shp = by_el.get(child)
+            if shp is None:
+                try:
+                    shp = BaseShapeFactory(child, parent)
+                except Exception:
+                    shp = None
+            if shp is not None:
+                out.append(shp)
+        elif child.tag == f"{{{MC_NS}}}AlternateContent":
+            wrapped_branch: list[Any] = []
+            for branch_tag in (f"{{{MC_NS}}}Choice", f"{{{MC_NS}}}Fallback"):
+                branch = child.find(branch_tag)
+                if branch is None:
+                    continue
+                candidates: list[Any] = []
+                for sub in branch:
+                    sub_local = sub.tag.rsplit("}", 1)[-1]
+                    if sub_local not in _SHAPE_LOCAL_TAGS:
+                        continue
+                    try:
+                        candidates.append(by_el.get(sub) or BaseShapeFactory(sub, parent))
+                    except Exception:
+                        continue
+                if candidates:
+                    wrapped_branch = candidates
+                    break
+            out.extend(wrapped_branch)
+    return out
+
+
 def _read_group_xfrm(group_shape: Any) -> tuple[float, float, float, float, float, float, float, float] | None:
     """Extract (off_x, off_y, ext_x, ext_y, ch_off_x, ch_off_y, ch_ext_x, ch_ext_y) in inches."""
     try:
@@ -236,6 +656,244 @@ def _read_group_xfrm(group_shape: Any) -> tuple[float, float, float, float, floa
         )
     except Exception:
         return None
+
+
+def _extract_table_cell_boxes(
+    shp: Any,
+    abs_l: float,
+    abs_t: float,
+    abs_w: float,
+    abs_h: float,
+    cur_z: int,
+    slide_w_in: float,
+    slide_h_in: float,
+    max_cells: int = 120,
+) -> list[ShapeBox]:
+    """Extract cell-level text ShapeBoxes for native tables (handling gridSpan/rowSpan and merged cells)."""
+    out: list[ShapeBox] = []
+    try:
+        tbl_el = shp.table._tbl
+    except Exception:
+        return out
+
+    tbl_grid = tbl_el.find(f"{{{A_NS}}}tblGrid")
+    col_widths_raw: list[float] = []
+    if tbl_grid is not None:
+        for gc in tbl_grid.findall(f"{{{A_NS}}}gridCol"):
+            w_val = gc.get("w")
+            col_widths_raw.append(float(int(w_val)) if w_val and w_val.isdigit() else 0.0)
+
+    tr_els = tbl_el.findall(f"{{{A_NS}}}tr")
+    if not tr_els:
+        return out
+
+    row_heights_raw: list[float] = []
+    for tr in tr_els:
+        h_val = tr.get("h")
+        row_heights_raw.append(float(int(h_val)) if h_val and h_val.isdigit() else 0.0)
+
+    n_cols = len(col_widths_raw) or max((len(tr.findall(f"{{{A_NS}}}tc")) for tr in tr_els), default=0)
+    if n_cols <= 0 or abs_w <= 0.01 or abs_h <= 0.01:
+        return out
+    if len(col_widths_raw) < n_cols:
+        col_widths_raw.extend([0.0] * (n_cols - len(col_widths_raw)))
+
+    total_col = sum(w for w in col_widths_raw if w > 0)
+    if total_col > 0:
+        col_ws = [abs_w * (w / total_col) if w > 0 else (abs_w / n_cols) for w in col_widths_raw]
+    else:
+        col_ws = [abs_w / n_cols] * n_cols
+
+    n_rows = len(tr_els)
+    total_row = sum(h for h in row_heights_raw if h > 0)
+    if total_row > 0:
+        row_hs = [abs_h * (h / total_row) if h > 0 else (abs_h / n_rows) for h in row_heights_raw]
+    else:
+        row_hs = [abs_h / n_rows] * n_rows
+
+    col_xs = [abs_l]
+    for w in col_ws[:-1]:
+        col_xs.append(col_xs[-1] + w)
+    row_ys = [abs_t]
+    for h in row_hs[:-1]:
+        row_ys.append(row_ys[-1] + h)
+
+    tbl_name = getattr(shp, "name", None) or f"table_{cur_z}"
+    for r_idx, tr in enumerate(tr_els):
+        tc_els = tr.findall(f"{{{A_NS}}}tc")
+        for c_idx, tc in enumerate(tc_els):
+            if c_idx >= n_cols:
+                break
+            if tc.get("hMerge") in ("1", "true") or tc.get("vMerge") in ("1", "true"):
+                continue
+            cell_txt = _extract_xml_paragraphs_text(tc.find(f"{{{A_NS}}}txBody"))
+            if not cell_txt:
+                continue
+            raw_gs = tc.get("gridSpan")
+            raw_rs = tc.get("rowSpan")
+            gspan = max(1, int(raw_gs)) if raw_gs and raw_gs.isdigit() else 1
+            rspan = max(1, int(raw_rs)) if raw_rs and raw_rs.isdigit() else 1
+            c_end = min(n_cols, c_idx + gspan)
+            r_end = min(n_rows, r_idx + rspan)
+            cx = col_xs[c_idx]
+            cy = row_ys[r_idx]
+            cw = sum(col_ws[c_idx:c_end])
+            ch = sum(row_hs[r_idx:r_end])
+            if cw <= 0.01 or ch <= 0.01:
+                continue
+            out.append(
+                ShapeBox(
+                    shape_id=None,
+                    shape_name=f"{tbl_name} [R{r_idx + 1}C{c_idx + 1}]",
+                    kind="text",
+                    left_in=cx,
+                    top_in=cy,
+                    width_in=cw,
+                    height_in=ch,
+                    left_norm=cx / slide_w_in if slide_w_in > 0 else 0.0,
+                    top_norm=cy / slide_h_in if slide_h_in > 0 else 0.0,
+                    width_norm=cw / slide_w_in if slide_w_in > 0 else 0.0,
+                    height_norm=ch / slide_h_in if slide_h_in > 0 else 0.0,
+                    z_order=cur_z,
+                    text_preview=cell_txt[:80],
+                )
+            )
+            if len(out) >= max_cells:
+                return out
+    return out
+
+
+def _extract_smartart_shapes(
+    shp: Any,
+    slide: Any,
+    abs_l: float,
+    abs_t: float,
+    abs_w: float,
+    abs_h: float,
+    cur_z: int,
+    slide_w_in: float,
+    slide_h_in: float,
+) -> tuple[list[ShapeBox], str]:
+    """Extract SmartArt (dgm:relIds) node geometry from dsp:drawing or fallback text from r:dm data XML."""
+    el = getattr(shp, "_element", None)
+    if el is None:
+        return [], ""
+    rel_ids = el.find(f".//{{{DGM_NS}}}relIds")
+    if rel_ids is None:
+        return [], ""
+
+    slide_part = getattr(slide, "part", None)
+    if slide_part is None:
+        return [], ""
+
+    dm_rid = rel_ids.get(f"{{{R_NS}}}dm")
+    dm_root = None
+    drawing_rid: str | None = None
+    if dm_rid:
+        try:
+            dm_part = slide_part.related_part(dm_rid)
+            dm_root = ET.fromstring(dm_part.blob)
+            ext = dm_root.find(f".//{{{DSP_NS}}}dataModelExt")
+            if ext is not None and ext.get("relId"):
+                drawing_rid = ext.get("relId")
+        except Exception:
+            dm_root = None
+
+    drawing_root = None
+    if drawing_rid and drawing_rid in slide_part.rels:
+        try:
+            drawing_root = ET.fromstring(slide_part.related_part(drawing_rid).blob)
+        except Exception:
+            drawing_root = None
+    if drawing_root is None:
+        try:
+            for rel in slide_part.rels.values():
+                if str(getattr(rel, "reltype", "")).endswith("diagramDrawing"):
+                    drawing_root = ET.fromstring(rel.target_part.blob)
+                    break
+        except Exception:
+            drawing_root = None
+
+    frame_name = getattr(shp, "name", None) or f"diagram_{cur_z}"
+    node_boxes: list[ShapeBox] = []
+    node_texts: list[str] = []
+
+    if drawing_root is not None:
+        raw_nodes: list[tuple[str, float, float, float, float, str]] = []
+        for idx_n, sp in enumerate(drawing_root.findall(f".//{{{DSP_NS}}}sp"), start=1):
+            sp_pr = sp.find(f"{{{DSP_NS}}}spPr")
+            xfrm = sp_pr.find(f"{{{A_NS}}}xfrm") if sp_pr is not None else None
+            geom = _read_xfrm_element(xfrm)
+            if geom is None:
+                continue
+            nx, ny, nw, nh, rot_deg, flip_h, flip_v = geom
+            if abs(rot_deg) >= 1e-6 or flip_h or flip_v:
+                nx, ny, nw, nh = _local_box_transform(nx, ny, nw, nh, rot_deg, flip_h, flip_v).rect_aabb(
+                    nx, ny, nw, nh
+                )
+            tx_body = sp.find(f"{{{DSP_NS}}}txBody")
+            if tx_body is None:
+                tx_body = sp.find(f"{{{P_NS}}}txBody")
+            txt = _extract_xml_paragraphs_text(tx_body)
+            if not txt or nw <= 0.01 or nh <= 0.01:
+                continue
+            c_nv_pr = sp.find(f".//{{{DSP_NS}}}cNvPr")
+            n_name = (c_nv_pr.get("name") if c_nv_pr is not None else None) or f"Node {idx_n}"
+            raw_nodes.append((n_name, nx, ny, nw, nh, txt))
+
+        if raw_nodes:
+            min_x = min(n[1] for n in raw_nodes)
+            min_y = min(n[2] for n in raw_nodes)
+            max_x = max(n[1] + n[3] for n in raw_nodes)
+            max_y = max(n[2] + n[4] for n in raw_nodes)
+            is_frame_local = (
+                min_x >= -0.15
+                and min_y >= -0.15
+                and max_x <= abs_w + 0.25
+                and max_y <= abs_h + 0.25
+            )
+            span_w = max(0.01, max_x - min_x)
+            span_h = max(0.01, max_y - min_y)
+
+            for n_name, nx, ny, nw, nh, txt in raw_nodes:
+                if is_frame_local:
+                    mx = abs_l + nx
+                    my = abs_t + ny
+                    mw = nw
+                    mh = nh
+                else:
+                    mx = abs_l + ((nx - min_x) / span_w) * abs_w
+                    my = abs_t + ((ny - min_y) / span_h) * abs_h
+                    mw = (nw / span_w) * abs_w
+                    mh = (nh / span_h) * abs_h
+                node_texts.append(txt)
+                node_boxes.append(
+                    ShapeBox(
+                        shape_id=None,
+                        shape_name=f"{frame_name} · {n_name}",
+                        kind="text",
+                        left_in=mx,
+                        top_in=my,
+                        width_in=mw,
+                        height_in=mh,
+                        left_norm=mx / slide_w_in if slide_w_in > 0 else 0.0,
+                        top_norm=my / slide_h_in if slide_h_in > 0 else 0.0,
+                        width_norm=mw / slide_w_in if slide_w_in > 0 else 0.0,
+                        height_norm=mh / slide_h_in if slide_h_in > 0 else 0.0,
+                        z_order=cur_z,
+                        text_preview=txt[:80],
+                    )
+                )
+
+    if node_texts:
+        return node_boxes, "\n".join(node_texts)
+
+    if dm_root is not None:
+        fallback_txt = _extract_xml_paragraphs_text(dm_root)
+        if fallback_txt:
+            return [], fallback_txt
+
+    return [], ""
 
 
 def _extract_table(shape: Any, left_in: float, top_in: float, width_in: float, height_in: float) -> TableSummary | None:
@@ -719,8 +1377,10 @@ def extract_deck_snapshot(
             h_norm: float,
             preview: str = "",
             font_pt: float | None = None,
+            hit_top_norm: float | None = None,
+            hit_height_norm: float | None = None,
         ) -> None:
-            if abs_w <= 0.01 and abs_h <= 0.01:
+            if abs_w <= 0.01 and abs_h <= 0.01 and hit_height_norm is None:
                 return
             raw_sid = getattr(shp_obj, "shape_id", None)
             all_shapes.append(
@@ -740,62 +1400,28 @@ def extract_deck_snapshot(
                     text_preview=preview[:80],
                     font_size_pt=font_pt,
                     fill_sig=_extract_shape_style_sig(shp_obj),
+                    hit_top_norm=hit_top_norm,
+                    hit_height_norm=hit_height_norm,
                 )
             )
 
         def _walk_shapes(
             shapes: Any,
-            off_x: float = 0.0,
-            off_y: float = 0.0,
-            scale_x: float = 1.0,
-            scale_y: float = 1.0,
-            ch_off_x: float = 0.0,
-            ch_off_y: float = 0.0,
+            parent_xfrm: Transform2D | None = None,
         ) -> None:
             nonlocal image_count, shape_count, z_counter
-            for shp in shapes:
+            xfrm = parent_xfrm or Transform2D.identity()
+            for shp in iter_container_shapes(shapes):
                 shape_count += 1
                 z_counter += 1
                 cur_z = z_counter
 
-                raw_l = _emu_to_in(getattr(shp, "left", 0))
-                raw_t = _emu_to_in(getattr(shp, "top", 0))
-                raw_w = _emu_to_in(getattr(shp, "width", 0))
-                raw_h = _emu_to_in(getattr(shp, "height", 0))
-
-                abs_l = off_x + (raw_l - ch_off_x) * scale_x
-                abs_t = off_y + (raw_t - ch_off_y) * scale_y
-                abs_w = raw_w * scale_x
-                abs_h = raw_h * scale_y
-
                 if shp.shape_type == MSO_SHAPE_TYPE.GROUP:
-                    g_xfrm = _read_group_xfrm(shp)
-                    if g_xfrm is not None:
-                        gx, gy, gex, gey, gchx, gchy, gchex, gchey = g_xfrm
-                        sub_off_x = off_x + (gx - ch_off_x) * scale_x
-                        sub_off_y = off_y + (gy - ch_off_y) * scale_y
-                        sub_sx = scale_x * (gex / gchex) if gchex > 0 else scale_x
-                        sub_sy = scale_y * (gey / gchey) if gchey > 0 else scale_y
-                        _walk_shapes(
-                            shp.shapes,
-                            off_x=sub_off_x,
-                            off_y=sub_off_y,
-                            scale_x=sub_sx,
-                            scale_y=sub_sy,
-                            ch_off_x=gchx,
-                            ch_off_y=gchy,
-                        )
-                    else:
-                        _walk_shapes(
-                            shp.shapes,
-                            off_x=abs_l,
-                            off_y=abs_t,
-                            scale_x=scale_x,
-                            scale_y=scale_y,
-                            ch_off_x=0.0,
-                            ch_off_y=0.0,
-                        )
+                    sub_xfrm = compose_group_transform(xfrm, shp)
+                    _walk_shapes(shp.shapes, parent_xfrm=sub_xfrm)
                     continue
+
+                abs_l, abs_t, abs_w, abs_h = transform_shape_aabb(shp, xfrm, slide=slide)
 
                 if _has_embedded_picture(shp):
                     image_count += 1
@@ -814,6 +1440,11 @@ def extract_deck_snapshot(
                         _record_shape(
                             shp, "table", cur_z, abs_l, abs_t, abs_w, abs_h,
                             l_norm, t_norm, w_norm, h_norm, preview=tbl_text,
+                        )
+                        all_shapes.extend(
+                            _extract_table_cell_boxes(
+                                shp, abs_l, abs_t, abs_w, abs_h, cur_z, slide_w_in, slide_h_in
+                            )
                         )
                         if tbl_text:
                             raw_blocks.append(
@@ -865,25 +1496,68 @@ def extract_deck_snapshot(
                             )
                     continue
 
-                if getattr(shp, "has_text_frame", False):
-                    txt = _clean_text(shp.text_frame.text)
+                smartart_boxes, smartart_text = _extract_smartart_shapes(
+                    shp, slide, abs_l, abs_t, abs_w, abs_h, cur_z, slide_w_in, slide_h_in
+                )
+                if smartart_boxes or smartart_text:
+                    if smartart_boxes:
+                        _record_shape(
+                            shp, "shape", cur_z, abs_l, abs_t, abs_w, abs_h,
+                            l_norm, t_norm, w_norm, h_norm, preview="",
+                        )
+                        all_shapes.extend(smartart_boxes)
+                    else:
+                        _record_shape(
+                            shp, "text", cur_z, abs_l, abs_t, abs_w, abs_h,
+                            l_norm, t_norm, w_norm, h_norm, preview=smartart_text,
+                        )
+                    if smartart_text:
+                        raw_blocks.append(
+                            TextBlock(
+                                text=smartart_text,
+                                left_in=abs_l,
+                                top_in=abs_t,
+                                width_in=abs_w,
+                                height_in=abs_h,
+                                left_norm=l_norm,
+                                top_norm=t_norm,
+                                width_norm=w_norm,
+                                height_norm=h_norm,
+                                font_size_pt=None,
+                                kind="text",
+                                shape_name=shp.name or "",
+                                shape_id=getattr(shp, "shape_id", None),
+                                z_order=cur_z,
+                            )
+                        )
+                    continue
+
+                shp_text = _extract_shape_text(shp)
+                if getattr(shp, "has_text_frame", False) or shp_text:
                     ph_type = _get_placeholder_type(shp)
-                    fsize = _extract_font_size_pt(shp)
-                    if not txt:
+                    fsize = _extract_font_size_pt(shp, slide=slide)
+                    if not shp_text:
                         shp_kind: ShapeKind = "picture" if _has_embedded_picture(shp) else "shape"
                         _record_shape(
                             shp, shp_kind, cur_z, abs_l, abs_t, abs_w, abs_h,
                             l_norm, t_norm, w_norm, h_norm, preview="", font_pt=fsize,
                         )
                         continue
-                    is_ftr = _is_footer_block(txt, t_norm, fsize, ph_type)
+                    hit_t_norm, hit_h_norm = _compute_hit_vertical_bounds(
+                        shp, shp_text, abs_t, abs_w, abs_h, fsize, slide_h_in
+                    )
+                    is_ftr = _is_footer_block(shp_text, t_norm, fsize, ph_type)
                     txt_kind: ShapeKind = "placeholder" if ph_type is not None else "text"
                     _record_shape(
                         shp, txt_kind, cur_z, abs_l, abs_t, abs_w, abs_h,
-                        l_norm, t_norm, w_norm, h_norm, preview=txt, font_pt=fsize,
+                        l_norm, t_norm, w_norm, h_norm,
+                        preview=shp_text,
+                        font_pt=fsize,
+                        hit_top_norm=hit_t_norm,
+                        hit_height_norm=hit_h_norm,
                     )
                     blk = TextBlock(
-                        text=txt,
+                        text=shp_text,
                         left_in=abs_l,
                         top_in=abs_t,
                         width_in=abs_w,
@@ -912,6 +1586,61 @@ def extract_deck_snapshot(
                 )
 
         _walk_shapes(slide.shapes)
+
+        # Include non-placeholder static text shapes inherited from layout / master for UI hit-testing only
+        bg_z = -1000
+
+        def _walk_static_bg_shapes(shapes: Any, prefix: str, parent_xfrm: Transform2D | None = None) -> None:
+            nonlocal bg_z
+            xfrm = parent_xfrm or Transform2D.identity()
+            for sh in iter_container_shapes(shapes):
+                if getattr(sh, "is_placeholder", False):
+                    continue
+                if sh.shape_type == MSO_SHAPE_TYPE.GROUP:
+                    _walk_static_bg_shapes(sh.shapes, prefix, compose_group_transform(xfrm, sh))
+                    continue
+                bg_txt = _extract_shape_text(sh)
+                if not bg_txt:
+                    continue
+                abs_l, abs_t, abs_w, abs_h = transform_shape_aabb(sh, xfrm)
+                if abs_w <= 0.01:
+                    continue
+                fsize = _extract_font_size_pt(sh)
+                hit_t_norm, hit_h_norm = _compute_hit_vertical_bounds(
+                    sh, bg_txt, abs_t, abs_w, abs_h, fsize, slide_h_in
+                )
+                if abs_h <= 0.01 and hit_h_norm is None:
+                    continue
+                bg_z += 1
+                all_shapes.append(
+                    ShapeBox(
+                        shape_id=None,
+                        shape_name=f"[{prefix}] {getattr(sh, 'name', None) or f'bg_{bg_z}'}",
+                        kind="text",
+                        left_in=abs_l,
+                        top_in=abs_t,
+                        width_in=abs_w,
+                        height_in=abs_h,
+                        left_norm=abs_l / slide_w_in if slide_w_in > 0 else 0.0,
+                        top_norm=abs_t / slide_h_in if slide_h_in > 0 else 0.0,
+                        width_norm=abs_w / slide_w_in if slide_w_in > 0 else 0.0,
+                        height_norm=abs_h / slide_h_in if slide_h_in > 0 else 0.0,
+                        z_order=bg_z,
+                        text_preview=bg_txt[:80],
+                        font_size_pt=fsize,
+                        hit_top_norm=hit_t_norm,
+                        hit_height_norm=hit_h_norm,
+                    )
+                )
+
+        if slide._element.get("showMasterSp") != "0":
+            try:
+                layout = slide.slide_layout
+                _walk_static_bg_shapes(layout.shapes, "Layout")
+                if layout._element.get("showMasterSp") != "0":
+                    _walk_static_bg_shapes(layout.slide_master.shapes, "Master")
+            except Exception:
+                pass
 
         # Strictly separate footer blocks from content blocks
         footer_blocks = [b for b in raw_blocks if b.is_footer]

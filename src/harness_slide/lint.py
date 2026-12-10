@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,10 +10,16 @@ from typing import Any, Sequence
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
-from harness_slide.extract import _emu_to_in, _read_group_xfrm, extract_deck_snapshot
+from harness_slide.extract import (
+    Transform2D,
+    compose_group_transform,
+    estimate_text_height_in,
+    extract_deck_snapshot,
+    iter_container_shapes,
+    transform_shape_aabb,
+)
 from harness_slide.models import DeckSnapshot, LintIssue, SlideAlignment
 
-_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3000-\u303f\uff00-\uffef]")
 _A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 
 
@@ -66,39 +71,19 @@ def _collect_opaque_boxes(pptx_path: Path) -> dict[int, list[_OpaqueBox]]:
 
         def _walk(
             shapes: Any,
-            off_x: float = 0.0,
-            off_y: float = 0.0,
-            scale_x: float = 1.0,
-            scale_y: float = 1.0,
-            ch_off_x: float = 0.0,
-            ch_off_y: float = 0.0,
+            parent_xfrm: Transform2D | None = None,
         ) -> None:
             nonlocal z_counter
-            for shp in shapes:
+            xfrm = parent_xfrm or Transform2D.identity()
+            for shp in iter_container_shapes(shapes):
                 z_counter += 1
                 cur_z = z_counter
-                raw_l = _emu_to_in(getattr(shp, "left", 0))
-                raw_t = _emu_to_in(getattr(shp, "top", 0))
-                raw_w = _emu_to_in(getattr(shp, "width", 0))
-                raw_h = _emu_to_in(getattr(shp, "height", 0))
-                abs_l = off_x + (raw_l - ch_off_x) * scale_x
-                abs_t = off_y + (raw_t - ch_off_y) * scale_y
-                abs_w = raw_w * scale_x
-                abs_h = raw_h * scale_y
 
                 if shp.shape_type == MSO_SHAPE_TYPE.GROUP:
-                    g_xfrm = _read_group_xfrm(shp)
-                    if g_xfrm is not None:
-                        gx, gy, gex, gey, gchx, gchy, gchex, gchey = g_xfrm
-                        sub_off_x = off_x + (gx - ch_off_x) * scale_x
-                        sub_off_y = off_y + (gy - ch_off_y) * scale_y
-                        sub_sx = scale_x * (gex / gchex) if gchex > 0 else scale_x
-                        sub_sy = scale_y * (gey / gchey) if gchey > 0 else scale_y
-                        _walk(shp.shapes, sub_off_x, sub_off_y, sub_sx, sub_sy, gchx, gchy)
-                    else:
-                        _walk(shp.shapes, abs_l, abs_t, scale_x, scale_y, 0.0, 0.0)
+                    _walk(shp.shapes, compose_group_transform(xfrm, shp))
                     continue
 
+                abs_l, abs_t, abs_w, abs_h = transform_shape_aabb(shp, xfrm, slide=slide)
                 if abs_w > 0.05 and abs_h > 0.05 and _is_opaque_fill(shp):
                     boxes.append(
                         _OpaqueBox(
@@ -132,20 +117,7 @@ def _rect_intersection_area(
 
 def _estimate_text_height_in(text: str, width_in: float, font_size_pt: float) -> float:
     """Conservative visual line-wrap height estimate for mixed CJK/Latin text."""
-    usable_w_pt = max(12.0, (width_in - 0.14) * 72.0)
-    total_lines = 0
-    for para in text.split("\n"):
-        if not para.strip():
-            total_lines += 1
-            continue
-        # Approximate visual em-width: CJK ~ 1.02 em, Latin/digits ~ 0.56 em
-        em_units = 0.0
-        for ch in para:
-            em_units += 1.02 if _CJK_CHAR_RE.match(ch) else 0.56
-        line_px = em_units * font_size_pt
-        total_lines += max(1, math.ceil(line_px / usable_w_pt))
-    line_height_in = (font_size_pt * 1.22) / 72.0
-    return total_lines * line_height_in + 0.08
+    return estimate_text_height_in(text, width_in, font_size_pt)
 
 
 def lint_deck(

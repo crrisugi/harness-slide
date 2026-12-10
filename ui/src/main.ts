@@ -4,7 +4,7 @@ import {
 } from "@modelcontextprotocol/ext-apps";
 import { AnnotationSvgLayer, type DraftAnnotationPayload } from "./annotations";
 import { createHeatmapRenderer, type HeatmapRenderer } from "./heatmap";
-import { getLang, initLang, setLang, t } from "./i18n";
+import { getDefaultPresets, getLang, initLang, setLang, t } from "./i18n";
 import { iconSvg } from "./icons";
 import type {
   AnnotationItem,
@@ -25,6 +25,9 @@ interface ImageCacheEntry {
 
 const app = new App({ name: "harness-slide", version: "0.2.0" });
 
+const GRID_COLS_STORAGE_KEY = "hs_grid_cols";
+const PRESETS_STORAGE_KEY = "hs_ann_presets_v1";
+
 let payload: WorkbenchPayload | null = null;
 let viewMode: "grid" | "detail" = "grid";
 let selectedSlideId: string | null = null;
@@ -36,6 +39,8 @@ let curtainPct = 50;
 let flashShowBefore = false;
 let onlyChanged = false;
 let gridCols = 2;
+let userPickedGridCols = false;
+let lastGridThumbTier: "medium" | "thumb" = "thumb";
 let annotating = false;
 let filmCollapsed = false;
 let pickerOpen = false;
@@ -46,8 +51,17 @@ let draftAnn: DraftAnnotationPayload | null = null;
 let editingAnnId: string | null = null;
 let editorMode: "create" | "edit" | "reject" = "create";
 let rejectBaseNote = "";
+let customPresets: string[] | null = null;
+let presetMgrOpen = false;
+const recentlyRejectedIds = new Set<string>();
+let lastRejectedFlashId: string | null = null;
+let rejectFlashTimer: number | null = null;
+let submitPulseTimer: number | null = null;
+let toastTimer: number | null = null;
 let heatmapTolerance = 6;
 let heatmapOpacity = 0.8;
+let annMutationTail: Promise<void> = Promise.resolve();
+let flashToggleInPlace: (() => void) | null = null;
 
 const imageCache = new Map<string, ImageCacheEntry>();
 const pendingImageLoads = new Map<string, Promise<ImageCacheEntry | null>>();
@@ -156,12 +170,20 @@ const elStageCard = document.getElementById("stage-card")!;
 const elAnnTray = document.getElementById("ann-tray")!;
 const elAnnHead = document.getElementById("ann-head")!;
 const elAnnHeadLabel = document.getElementById("ann-head-label")!;
+const elAnnHeadHint = document.getElementById("ann-head-hint")!;
 const elAnnHeadCount = document.getElementById("ann-head-count")!;
 const elAnnEditor = document.getElementById("ann-editor")!;
 const elAnnDraftTarget = document.getElementById("ann-draft-target")!;
 const elAnnInput = document.getElementById("ann-input") as HTMLInputElement;
 const elAnnSave = document.getElementById("ann-save-btn")!;
 const elAnnCancel = document.getElementById("ann-cancel-btn")!;
+const elAnnPresetsBar = document.getElementById("ann-presets-bar")!;
+const elAnnPresetsList = document.getElementById("ann-presets-list")!;
+const elPresetManageBtn = document.getElementById("btn-preset-manage")!;
+const elPresetMgr = document.getElementById("ann-preset-mgr")!;
+const elPresetNewInput = document.getElementById("ann-preset-new") as HTMLInputElement;
+const elPresetAddBtn = document.getElementById("btn-preset-add")!;
+const elPresetResetBtn = document.getElementById("btn-preset-reset")!;
 const elAnnEmptyHint = document.getElementById("ann-empty-hint")!;
 const elAnnList = document.getElementById("ann-list")!;
 const elAnnResolvedSection = document.getElementById("ann-resolved-section")!;
@@ -179,6 +201,7 @@ const elLbWrap = document.getElementById("lb-img-wrap")!;
 const elLbImg = document.getElementById("lb-img") as HTMLImageElement;
 const elLbToggle1to1 = document.getElementById("lb-toggle-1to1")!;
 const elLbClose = document.getElementById("lb-close")!;
+const elToast = document.getElementById("hs-toast")!;
 
 function applyHostContext(ctx: ReturnType<App["getHostContext"]> | undefined): void {
   if (!ctx) return;
@@ -217,7 +240,8 @@ function syncStaticLocaleLabels(): void {
 
   for (const btn of elColSwitch.querySelectorAll("button")) {
     const c = btn.getAttribute("data-cols");
-    if (c === "2") btn.textContent = t("cols2");
+    if (c === "1") btn.textContent = t("cols1");
+    else if (c === "2") btn.textContent = t("cols2");
     else if (c === "3") btn.textContent = t("cols3");
     else if (c === "4") btn.textContent = t("cols4");
   }
@@ -238,8 +262,14 @@ function syncStaticLocaleLabels(): void {
   elHmTolLabel.textContent = t("hmTol");
   elHmAlphaLabel.textContent = t("hmAlpha");
   elAnnHeadLabel.textContent = t("notesHeading");
+  elAnnHeadHint.textContent = t("annotateModeHint");
   elAnnEmptyHint.textContent = t("notesEmptyHint");
   elAnnCancel.textContent = t("cancel");
+  elPresetManageBtn.title = t("presetManageTitle");
+  elPresetNewInput.placeholder = t("presetAddPlaceholder");
+  elPresetAddBtn.textContent = t("presetAdd");
+  elPresetResetBtn.textContent = t("presetReset");
+  renderPresetChips();
   elLbTitle.textContent = t("zoomTitle");
   elLbToggle1to1.textContent = t("zoomActual");
   elLbClose.textContent = t("zoomClose");
@@ -268,7 +298,7 @@ function runInFetchPool<T>(task: () => Promise<T>): Promise<T> {
 async function fetchSlideImage(
   slideIndex: number | null,
   version: "before" | "after" | "prev",
-  qualityTier: "lossless" | "thumb",
+  qualityTier: "lossless" | "medium" | "thumb",
 ): Promise<ImageCacheEntry | null> {
   if (!payload || !payload.deckKey || slideIndex === null) return null;
   const cacheKey = `${payload.deckKey}:${version}:${slideIndex}:${qualityTier}`;
@@ -431,10 +461,85 @@ function syncSvgLayerState(slide: SlideItem): void {
   activeSvgLayer.setState({
     shapes: currentDetailShapes,
     annotations: getActiveAnnotationsForSlide(slide),
+    draft: editorMode === "create" ? draftAnn : null,
     previewResolved: getPreviewedResolvedAnnotation(slide),
     selectedId: selectedAnnId,
     annotating,
   });
+}
+
+function getPaneWidth(): number {
+  return document.body.clientWidth || window.innerWidth || 0;
+}
+
+function initGridCols(): void {
+  try {
+    const saved = window.localStorage?.getItem(GRID_COLS_STORAGE_KEY);
+    if (saved === "1" || saved === "2" || saved === "3" || saved === "4") {
+      gridCols = Number(saved);
+      userPickedGridCols = true;
+      return;
+    }
+  } catch {
+    // ignore storage errors inside sandboxed iframes
+  }
+  const w = getPaneWidth();
+  gridCols = w > 0 && w <= 420 ? 1 : 2;
+}
+
+function parseRejectNote(note: string): { base: string; reasons: string[] } {
+  const reasons: string[] = [];
+  const regex = /\s*\[(?:打回|Redo):\s*([^\]]+)\]/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(note)) !== null) {
+    const reason = match[1].trim();
+    if (reason) reasons.push(reason);
+  }
+  const base = note.replace(regex, "").trim();
+  return {
+    base: base || note.trim(),
+    reasons,
+  };
+}
+
+function hideToast(): void {
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  elToast.classList.add("hidden");
+  elToast.innerHTML = "";
+}
+
+function showToast(opts: {
+  message: string;
+  actions?: Array<{ label: string; primary?: boolean; onClick: () => void }>;
+  durationMs?: number;
+}): void {
+  hideToast();
+  const msgSpan = document.createElement("span");
+  msgSpan.className = "hs-toast-msg";
+  msgSpan.textContent = opts.message;
+  elToast.appendChild(msgSpan);
+
+  if (opts.actions && opts.actions.length > 0) {
+    const actWrap = document.createElement("div");
+    actWrap.className = "hs-toast-actions";
+    for (const act of opts.actions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `hs-toast-btn${act.primary ? " is-primary" : ""}`;
+      btn.textContent = act.label;
+      btn.addEventListener("click", act.onClick);
+      actWrap.appendChild(btn);
+    }
+    elToast.appendChild(actWrap);
+  }
+
+  elToast.classList.remove("hidden");
+  toastTimer = window.setTimeout(() => {
+    hideToast();
+  }, opts.durationMs ?? 5200);
 }
 
 function getOpenAnnotations(): AnnotationItem[] {
@@ -447,12 +552,136 @@ function getAddressedAnnotations(): AnnotationItem[] {
   return payload.annotations.filter((a) => a.status === "addressed");
 }
 
+function enqueueAnnMutation<T>(fn: () => Promise<T>): Promise<T> {
+  const run = annMutationTail.then(fn, fn);
+  annMutationTail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+function snapshotAnnotations(): AnnotationItem[] {
+  if (!payload) return [];
+  return payload.annotations.map((a) => ({ ...a }));
+}
+
+function refreshAnnotationsUi(slide?: SlideItem | null): void {
+  updateTopbarControls();
+  const activeSlide =
+    slide ?? getDetailNavigationList().find((s) => s.id === selectedSlideId) ?? null;
+  if (viewMode === "detail" && activeSlide) {
+    syncSvgLayerState(activeSlide);
+    renderAnnotationTray(activeSlide);
+    renderFilmstrip(activeSlide);
+  } else if (viewMode === "grid") {
+    renderGridView();
+  }
+  void syncModelContextPills();
+}
+
+function preloadImage(uri: string | null): Promise<void> {
+  if (!uri) return Promise.resolve();
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      if (typeof img.decode === "function") {
+        void img.decode().catch(() => undefined).finally(resolve);
+      } else {
+        resolve();
+      }
+    };
+    img.onerror = () => resolve();
+    img.src = uri;
+  });
+}
+
+function initPresets(): void {
+  try {
+    const raw = window.localStorage?.getItem(PRESETS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed
+          .map((item) => (typeof item === "string" ? item.trim() : ""))
+          .filter(Boolean)
+          .slice(0, 12);
+        customPresets = cleaned;
+        return;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  customPresets = null;
+}
+
+function getActivePresets(): string[] {
+  return customPresets !== null ? customPresets : getDefaultPresets();
+}
+
+function saveCustomPresets(next: string[] | null): void {
+  customPresets = next;
+  try {
+    if (next === null) {
+      window.localStorage?.removeItem(PRESETS_STORAGE_KEY);
+    } else {
+      window.localStorage?.setItem(PRESETS_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  renderPresetChips();
+}
+
+function renderPresetChips(): void {
+  if (!elAnnPresetsList) return;
+  elAnnPresetsList.innerHTML = "";
+  const list = getActivePresets();
+  list.forEach((phrase, idx) => {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "ann-preset-chip";
+    const label = document.createElement("span");
+    label.textContent = phrase;
+    chip.appendChild(label);
+
+    if (presetMgrOpen) {
+      const rm = document.createElement("span");
+      rm.className = "preset-rm";
+      rm.textContent = "×";
+      rm.title = t("presetDeleteTitle");
+      rm.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const cur = [...getActivePresets()];
+        cur.splice(idx, 1);
+        saveCustomPresets(cur);
+      });
+      chip.appendChild(rm);
+    }
+
+    chip.addEventListener("click", () => {
+      const cur = elAnnInput.value.trim();
+      elAnnInput.value = cur ? `${cur}；${phrase}` : phrase;
+      elAnnInput.focus();
+    });
+    elAnnPresetsList.appendChild(chip);
+  });
+  elPresetManageBtn.classList.toggle("active", presetMgrOpen);
+  elPresetMgr.classList.toggle("hidden", !presetMgrOpen);
+}
+
 function resetAnnEditor(): void {
   draftAnn = null;
   editingAnnId = null;
   editorMode = "create";
   rejectBaseNote = "";
+  presetMgrOpen = false;
   elAnnInput.value = "";
+  elPresetNewInput.value = "";
+  elAnnPresetsBar.classList.remove("hidden");
+  elPresetMgr.classList.add("hidden");
+  elPresetManageBtn.classList.remove("active");
   elAnnEditor.classList.add("hidden");
 }
 
@@ -539,6 +768,40 @@ async function submitOpenAnnotations(): Promise<void> {
     return `${idx + 1}. **[P${String(a.slide_index).padStart(2, "0")}]** (${coord}${shapeTag}${excerpt}) — ${a.note}`;
   });
 
+  const resolved = payload.annotations.filter((a) => a.status === "resolved");
+  const hasRejected = open.some(
+    (a) => parseRejectNote(a.note).reasons.length > 0 || recentlyRejectedIds.has(a.id),
+  );
+  const extraSections: string[] = [];
+  if (resolved.length > 0 || hasRejected) {
+    const uniqueSlides: string[] = [];
+    for (const r of resolved) {
+      const tag = `P${String(r.slide_index).padStart(2, "0")}`;
+      if (!uniqueSlides.includes(tag)) uniqueSlides.push(tag);
+    }
+    const shownSlides = uniqueSlides.slice(0, 12).join(", ");
+    const slideMore = uniqueSlides.length > 12 ? " ..." : "";
+    if (getLang() === "zh") {
+      const parts: string[] = [];
+      if (uniqueSlides.length > 0) {
+        parts.push(`已验收通过页面（${shownSlides}${slideMore}，共 ${resolved.length} 项）请保持定稿内容与样式，勿误改无关页`);
+      }
+      if (hasRejected) {
+        parts.push("带 [打回: ...] 的批注请严格按补充意见重改，切勿复现已否决的问题");
+      }
+      extraSections.push("", `> **保护约束**：${parts.join("；")}。`);
+    } else {
+      const parts: string[] = [];
+      if (uniqueSlides.length > 0) {
+        parts.push(`Preserve accepted edits on ${shownSlides}${slideMore} (${resolved.length} passed item(s)) and avoid touching unrelated pages`);
+      }
+      if (hasRejected) {
+        parts.push("address [Redo: ...] feedback directly without reintroducing previously rejected issues");
+      }
+      extraSections.push("", `> **Preservation Constraints**: ${parts.join("; ")}.`);
+    }
+  }
+
   const header =
     getLang() === "zh"
       ? `请根据以下 ${open.length} 条 PPT 审片批注修改 \`${payload.deckPath || payload.deckName}\`：`
@@ -546,28 +809,48 @@ async function submitOpenAnnotations(): Promise<void> {
 
   await app.sendMessage({
     role: "user",
-    content: [{ type: "text", text: [header, "", ...lines].join("\n") }],
+    content: [{ type: "text", text: [header, "", ...lines, ...extraSections].join("\n") }],
   });
 }
 
 async function acceptAllAddressedAnnotations(): Promise<void> {
   const addressed = getAddressedAnnotations();
   if (!addressed.length || !payload) return;
-  const res = await app.callServerTool({
-    name: "resolve_annotations",
-    arguments: {
-      deck_key: payload.deckKey,
-      annotation_ids: addressed.map((a) => a.id),
-      status: "resolved",
-    },
-  });
-  const sc = (res.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
-  if (sc.annotations && payload) {
-    payload.annotations = sc.annotations;
-    selectedAnnId = null;
-    previewedResolvedId = null;
-    await syncModelContextPills();
-    render();
+  const targetDeckKey = payload.deckKey;
+  const targetIds = addressed.map((a) => a.id);
+  const idSet = new Set(targetIds);
+  const snap = snapshotAnnotations();
+
+  payload.annotations = payload.annotations.map((a) =>
+    idSet.has(a.id) ? { ...a, status: "resolved" } : a,
+  );
+  for (const id of targetIds) recentlyRejectedIds.delete(id);
+  selectedAnnId = null;
+  previewedResolvedId = null;
+  refreshAnnotationsUi();
+
+  try {
+    const res = await enqueueAnnMutation(() =>
+      app.callServerTool({
+        name: "resolve_annotations",
+        arguments: {
+          deck_key: targetDeckKey,
+          annotation_ids: targetIds,
+          status: "resolved",
+        },
+      }),
+    );
+    const sc = (res.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
+    if (sc.annotations && payload && payload.deckKey === targetDeckKey) {
+      payload.annotations = sc.annotations;
+      refreshAnnotationsUi();
+    }
+  } catch {
+    if (payload && payload.deckKey === targetDeckKey) {
+      payload.annotations = snap;
+      refreshAnnotationsUi();
+    }
+    showToast({ message: t("annSyncFailed"), durationMs: 3200 });
   }
 }
 
@@ -589,7 +872,9 @@ function updateTopbarControls(): void {
     btn.classList.toggle("active", Number(btn.getAttribute("data-cols")) === gridCols);
   }
   elContactGrid.style.setProperty("--grid-cols", String(gridCols));
+  elContactGrid.dataset.cols = String(gridCols);
   elRemovedGrid.style.setProperty("--grid-cols", String(gridCols));
+  elRemovedGrid.dataset.cols = String(gridCols);
 
   if (!payload || !hasDeck) {
     elDeckMeta.textContent = t("selectDeck");
@@ -690,6 +975,11 @@ function buildSlideCard(s: SlideItem): HTMLElement {
     dot.className = `card-dot ${stInfo.cls}`;
     dot.title = stInfo.label;
     footMeta.appendChild(dot);
+
+    const statusBadge = document.createElement("span");
+    statusBadge.className = `card-status-label ${stInfo.cls}`;
+    statusBadge.textContent = stInfo.label;
+    footMeta.appendChild(statusBadge);
   }
 
   const slideAnns = getAnnotationsForSlide(s);
@@ -732,9 +1022,16 @@ function buildSlideCard(s: SlideItem): HTMLElement {
   return card;
 }
 
+function getGridThumbTier(): "medium" | "thumb" {
+  const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+  return gridCols === 1 && (getPaneWidth() > 440 || dpr >= 1.5) ? "medium" : "thumb";
+}
+
 function renderGridView(): void {
   renderSeq++;
   disposeActiveHeatmap();
+  const thumbTier = getGridThumbTier();
+  lastGridThumbTier = thumbTier;
   if (gridObserver) gridObserver.disconnect();
   gridObserver = new IntersectionObserver(
     (entries) => {
@@ -746,7 +1043,7 @@ function renderGridView(): void {
         gridObserver?.unobserve(el);
         const sIdx = Number(el.dataset.slideIndex || 0);
         const ver = (el.dataset.version as "before" | "after" | "prev") || "after";
-        void fetchSlideImage(sIdx, ver, "thumb").then((res) => {
+        void fetchSlideImage(sIdx, ver, thumbTier).then((res) => {
           const img = el.querySelector("img");
           const ph = el.querySelector(".thumb-placeholder");
           if (res && img) {
@@ -819,9 +1116,10 @@ function attachSvgOverlay(frame: HTMLElement, slide: SlideItem, shapes: ShapeHit
       editingAnnId = null;
       editorMode = "create";
       rejectBaseNote = "";
+      const fallbackTag = draft.kind === "box" ? t("freeBox") : t("freeCoord");
       const shapeTag = draft.shape_name
         ? `${draft.shape_name}${draft.shape_id !== null ? ` (#${draft.shape_id})` : ""}`
-        : `${t("freeCoord")} (${Math.round(draft.x * 100)}%, ${Math.round(draft.y * 100)}%)`;
+        : `${fallbackTag} (${Math.round(draft.x * 100)}%, ${Math.round(draft.y * 100)}%)`;
       elAnnDraftTarget.textContent = shapeTag;
       elAnnInput.value = "";
       elAnnInput.placeholder = t("annPlaceholder");
@@ -829,7 +1127,11 @@ function attachSvgOverlay(frame: HTMLElement, slide: SlideItem, shapes: ShapeHit
       elAnnTray.classList.remove("hidden");
       elAnnHead.classList.remove("hidden");
       elAnnEmptyHint.classList.add("hidden");
+      elAnnPresetsBar.classList.remove("hidden");
       elAnnEditor.classList.remove("hidden");
+      renderPresetChips();
+      syncSvgLayerState(slide);
+      renderAnnotationTray(slide);
       elAnnInput.focus();
     },
     onSelectAnnotation: (id) => {
@@ -842,11 +1144,17 @@ function attachSvgOverlay(frame: HTMLElement, slide: SlideItem, shapes: ShapeHit
     },
     onUpdateGeometry: (updated) => {
       if (!payload) return;
-      void app
-        .callServerTool({
+      const targetDeckKey = payload.deckKey;
+      const snap = snapshotAnnotations();
+      payload.annotations = payload.annotations.map((a) =>
+        a.id === updated.id ? { ...updated } : a,
+      );
+      refreshAnnotationsUi(slide);
+      void enqueueAnnMutation(() =>
+        app.callServerTool({
           name: "save_annotation",
           arguments: {
-            deck_key: payload.deckKey,
+            deck_key: targetDeckKey,
             annotation_id: updated.id,
             slide_index: getSlideTargetIndex(slide),
             slide_id: slide.slideId ?? updated.slide_id,
@@ -861,14 +1169,21 @@ function attachSvgOverlay(frame: HTMLElement, slide: SlideItem, shapes: ShapeHit
             shape_name: updated.shape_name,
             text_preview: updated.text_preview,
           },
-        })
+        }),
+      )
         .then((res) => {
           const sc = (res.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
-          if (sc.annotations && payload) {
+          if (sc.annotations && payload && payload.deckKey === targetDeckKey) {
             payload.annotations = sc.annotations;
-            void syncModelContextPills();
-            renderAnnotationTray(slide);
+            refreshAnnotationsUi(slide);
           }
+        })
+        .catch(() => {
+          if (payload && payload.deckKey === targetDeckKey) {
+            payload.annotations = snap;
+            refreshAnnotationsUi(slide);
+          }
+          showToast({ message: t("annSyncFailed"), durationMs: 3200 });
         });
     },
   });
@@ -878,47 +1193,73 @@ function attachSvgOverlay(frame: HTMLElement, slide: SlideItem, shapes: ShapeHit
 
 function setAnnotationStatus(slide: SlideItem, annId: string, nextStatus: "open" | "resolved"): void {
   if (!payload) return;
-  void app
-    .callServerTool({
+  const targetDeckKey = payload.deckKey;
+  const snap = snapshotAnnotations();
+
+  payload.annotations = payload.annotations.map((a) =>
+    a.id === annId ? { ...a, status: nextStatus } : a,
+  );
+  if (nextStatus !== "open") recentlyRejectedIds.delete(annId);
+  if (selectedAnnId === annId) selectedAnnId = null;
+  if (previewedResolvedId === annId) previewedResolvedId = null;
+  refreshAnnotationsUi(slide);
+
+  void enqueueAnnMutation(() =>
+    app.callServerTool({
       name: "resolve_annotations",
       arguments: {
-        deck_key: payload.deckKey,
+        deck_key: targetDeckKey,
         annotation_ids: [annId],
         status: nextStatus,
       },
-    })
+    }),
+  )
     .then((res) => {
       const sc = (res.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
-      if (sc.annotations && payload) {
+      if (sc.annotations && payload && payload.deckKey === targetDeckKey) {
         payload.annotations = sc.annotations;
-        if (selectedAnnId === annId) selectedAnnId = null;
-        if (previewedResolvedId === annId) previewedResolvedId = null;
-        updateTopbarControls();
-        void syncModelContextPills();
-        renderFilmstrip(slide);
-        void renderDetailStage(slide);
+        refreshAnnotationsUi(slide);
       }
+    })
+    .catch(() => {
+      if (payload && payload.deckKey === targetDeckKey) {
+        payload.annotations = snap;
+        refreshAnnotationsUi(slide);
+      }
+      showToast({ message: t("annSyncFailed"), durationMs: 3200 });
     });
 }
 
 function deleteAnnotationById(slide: SlideItem, annId: string): void {
   if (!payload) return;
-  void app
-    .callServerTool({
+  const targetDeckKey = payload.deckKey;
+  const snap = snapshotAnnotations();
+
+  payload.annotations = payload.annotations.filter((a) => a.id !== annId);
+  recentlyRejectedIds.delete(annId);
+  if (selectedAnnId === annId) selectedAnnId = null;
+  if (previewedResolvedId === annId) previewedResolvedId = null;
+  refreshAnnotationsUi(slide);
+
+  void enqueueAnnMutation(() =>
+    app.callServerTool({
       name: "delete_annotation",
-      arguments: { deck_key: payload.deckKey, annotation_id: annId },
-    })
+      arguments: { deck_key: targetDeckKey, annotation_id: annId },
+    }),
+  )
     .then((res) => {
       const sc = (res.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
-      if (sc.annotations && payload) {
+      if (sc.annotations && payload && payload.deckKey === targetDeckKey) {
         payload.annotations = sc.annotations;
-        if (selectedAnnId === annId) selectedAnnId = null;
-        if (previewedResolvedId === annId) previewedResolvedId = null;
-        updateTopbarControls();
-        void syncModelContextPills();
-        renderFilmstrip(slide);
-        void renderDetailStage(slide);
+        refreshAnnotationsUi(slide);
       }
+    })
+    .catch(() => {
+      if (payload && payload.deckKey === targetDeckKey) {
+        payload.annotations = snap;
+        refreshAnnotationsUi(slide);
+      }
+      showToast({ message: t("annSyncFailed"), durationMs: 3200 });
     });
 }
 
@@ -999,13 +1340,25 @@ function renderAnnotationTray(slide: SlideItem): void {
 
   elAnnTray.classList.remove("hidden");
   elAnnHead.classList.toggle("hidden", !showActiveBody);
+  elAnnHeadHint.classList.toggle("hidden", !annotating);
   elAnnEmptyHint.classList.toggle("hidden", !showActiveBody || activeAnns.length > 0 || hasDraft);
   elAnnList.classList.toggle("hidden", activeAnns.length === 0);
   elAnnList.innerHTML = "";
 
   activeAnns.forEach((a, idx) => {
+    const parsed = parseRejectNote(a.note);
+    const isEditingRow = hasDraft && editingAnnId === a.id;
+    const isRejected = a.status === "open" && (parsed.reasons.length > 0 || recentlyRejectedIds.has(a.id));
+    const isJustRejected = lastRejectedFlashId === a.id;
+
     const row = document.createElement("div");
-    row.className = `ann-item${a.status === "addressed" ? " addressed" : ""}`;
+    row.className = `ann-item${a.status === "addressed" ? " addressed" : ""}${isEditingRow ? " is-editing" : ""}${isJustRejected ? " is-just-rejected" : ""}`;
+
+    const body = document.createElement("div");
+    body.className = "ann-body";
+
+    const mainRow = document.createElement("div");
+    mainRow.className = "ann-main-row";
 
     const left = document.createElement("div");
     left.className = "ann-item-left";
@@ -1021,15 +1374,20 @@ function renderAnnotationTray(slide: SlideItem): void {
     const num = document.createElement("span");
     num.className = "ann-num";
     num.textContent = String(idx + 1);
-
     left.appendChild(num);
 
+    const chip = document.createElement("span");
     if (a.status === "addressed") {
-      const chip = document.createElement("span");
       chip.className = "ann-status-chip is-addressed";
       chip.textContent = t("statusAddressed");
-      left.appendChild(chip);
+    } else if (isRejected) {
+      chip.className = "ann-status-chip is-rejected";
+      chip.textContent = t("statusRejected");
+    } else {
+      chip.className = "ann-status-chip is-open";
+      chip.textContent = t("statusOpen");
     }
+    left.appendChild(chip);
 
     if (a.shape_name) {
       const tag = document.createElement("span");
@@ -1040,9 +1398,21 @@ function renderAnnotationTray(slide: SlideItem): void {
 
     const txt = document.createElement("span");
     txt.className = "ann-text";
-    txt.textContent = a.note;
+    txt.textContent = parsed.base;
     txt.title = a.note;
     left.appendChild(txt);
+
+    mainRow.appendChild(left);
+    body.appendChild(mainRow);
+
+    if (a.status === "open" && parsed.reasons.length > 0) {
+      const latestReason = parsed.reasons[parsed.reasons.length - 1];
+      const reasonEl = document.createElement("div");
+      reasonEl.className = "ann-reject-reason";
+      reasonEl.textContent = `${t("rejectPrefix")}：${latestReason}`;
+      reasonEl.title = latestReason;
+      body.appendChild(reasonEl);
+    }
 
     const actions = document.createElement("div");
     actions.className = "ann-actions";
@@ -1056,6 +1426,8 @@ function renderAnnotationTray(slide: SlideItem): void {
       editingAnnId = a.id;
       editorMode = "edit";
       rejectBaseNote = "";
+      selectedAnnId = a.id;
+      previewedResolvedId = null;
       draftAnn = {
         kind: a.kind,
         x: a.x,
@@ -1073,18 +1445,22 @@ function renderAnnotationTray(slide: SlideItem): void {
       elAnnTray.classList.remove("hidden");
       elAnnHead.classList.remove("hidden");
       elAnnEmptyHint.classList.add("hidden");
+      elAnnPresetsBar.classList.add("hidden");
+      elPresetMgr.classList.add("hidden");
       elAnnEditor.classList.remove("hidden");
+      syncSvgLayerState(slide);
+      renderAnnotationTray(slide);
       elAnnInput.focus();
     });
 
-    const acceptBtn = document.createElement("button");
-    acceptBtn.type = "button";
-    acceptBtn.className = "ann-pass-pill";
-    acceptBtn.innerHTML = `${iconSvg("check", 11)}<span>${t("pass")}</span>`;
-    acceptBtn.addEventListener("click", () => setAnnotationStatus(slide, a.id, "resolved"));
-    actions.appendChild(acceptBtn);
-
     if (a.status === "addressed") {
+      const acceptBtn = document.createElement("button");
+      acceptBtn.type = "button";
+      acceptBtn.className = "ann-pass-pill";
+      acceptBtn.innerHTML = `${iconSvg("check", 11)}<span>${t("pass")}</span>`;
+      acceptBtn.addEventListener("click", () => setAnnotationStatus(slide, a.id, "resolved"));
+      actions.appendChild(acceptBtn);
+
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
       rejectBtn.className = "ann-reject-pill";
@@ -1093,6 +1469,8 @@ function renderAnnotationTray(slide: SlideItem): void {
         editingAnnId = a.id;
         editorMode = "reject";
         rejectBaseNote = a.note;
+        selectedAnnId = a.id;
+        previewedResolvedId = null;
         draftAnn = {
           kind: a.kind,
           x: a.x,
@@ -1110,12 +1488,25 @@ function renderAnnotationTray(slide: SlideItem): void {
         elAnnTray.classList.remove("hidden");
         elAnnHead.classList.remove("hidden");
         elAnnEmptyHint.classList.add("hidden");
+        elAnnPresetsBar.classList.remove("hidden");
         elAnnEditor.classList.remove("hidden");
+        renderPresetChips();
+        syncSvgLayerState(slide);
+        renderAnnotationTray(slide);
         elAnnInput.focus();
       });
       actions.appendChild(rejectBtn);
+      actions.appendChild(editBtn);
+    } else {
+      actions.appendChild(editBtn);
+      const subtlePassBtn = document.createElement("button");
+      subtlePassBtn.type = "button";
+      subtlePassBtn.className = "hs-ghost-circle";
+      subtlePassBtn.title = t("pass");
+      subtlePassBtn.innerHTML = iconSvg("check", 12);
+      subtlePassBtn.addEventListener("click", () => setAnnotationStatus(slide, a.id, "resolved"));
+      actions.appendChild(subtlePassBtn);
     }
-    actions.appendChild(editBtn);
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
@@ -1125,7 +1516,7 @@ function renderAnnotationTray(slide: SlideItem): void {
     delBtn.addEventListener("click", () => deleteAnnotationById(slide, a.id));
 
     actions.appendChild(delBtn);
-    row.appendChild(left);
+    row.appendChild(body);
     row.appendChild(actions);
     elAnnList.appendChild(row);
   });
@@ -1231,6 +1622,10 @@ function renderFilmstrip(activeSlide: SlideItem): void {
 
 async function renderDetailStage(slide: SlideItem): Promise<void> {
   const seq = ++renderSeq;
+  flashToggleInPlace = null;
+  if (elStageCard.childElementCount > 0) {
+    elStageCard.classList.add("is-stale");
+  }
 
   const isPreviewOnly = payload?.mode === "preview";
   const bVer = getSlideBeforeVersion();
@@ -1247,9 +1642,22 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
 
   if (seq !== renderSeq || viewMode !== "detail") return;
 
+  const beforeUri = bRes?.uri ?? null;
+  const afterUri = aRes?.uri ?? null;
+  const canCompare = Boolean(beforeUri && afterUri && !isPreviewOnly);
+
+  if (canCompare) {
+    await Promise.all([preloadImage(beforeUri), preloadImage(afterUri)]);
+  } else {
+    await preloadImage(afterUri ?? beforeUri);
+  }
+
+  if (seq !== renderSeq || viewMode !== "detail") return;
+
   currentDetailShapes = slideShapes;
   disposeActiveHeatmap();
   elStageCard.innerHTML = "";
+  elStageCard.classList.remove("is-stale");
   activeSvgLayer = null;
   applyFitModeClass();
 
@@ -1265,10 +1673,6 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
       void fetchSlideShapes(nb);
     }
   }
-
-  const beforeUri = bRes?.uri ?? null;
-  const afterUri = aRes?.uri ?? null;
-  const canCompare = Boolean(beforeUri && afterUri && !isPreviewOnly);
 
   if (!canCompare) {
     const uri = afterUri ?? beforeUri;
@@ -1373,13 +1777,22 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
     const frame = document.createElement("div");
     frame.className = "stage-frame";
     const img = document.createElement("img");
-    img.src = flashShowBefore ? beforeUri! : afterUri!;
     frame.appendChild(img);
 
     const tag = document.createElement("span");
-    tag.className = `stage-tag ${flashShowBefore ? "is-before" : "is-after"}`;
-    tag.textContent = flashShowBefore ? t("flashBeforeTag") : t("flashAfterTag");
     frame.appendChild(tag);
+
+    const applyFlashFrame = () => {
+      img.src = flashShowBefore ? beforeUri! : afterUri!;
+      tag.className = `stage-tag ${flashShowBefore ? "is-before" : "is-after"}`;
+      tag.textContent = flashShowBefore ? t("flashBeforeTag") : t("flashAfterTag");
+    };
+    applyFlashFrame();
+
+    flashToggleInPlace = () => {
+      flashShowBefore = !flashShowBefore;
+      applyFlashFrame();
+    };
 
     const actions = document.createElement("div");
     actions.className = "stage-actions";
@@ -1388,8 +1801,7 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
     flipBtn.className = "stage-float-btn";
     flipBtn.innerHTML = `${iconSvg("flip", 11)}<span>${t("flash")}</span>`;
     flipBtn.addEventListener("click", () => {
-      flashShowBefore = !flashShowBefore;
-      void renderDetailStage(slide);
+      flashToggleInPlace?.();
     });
     const zoomBtn = document.createElement("button");
     zoomBtn.type = "button";
@@ -1403,8 +1815,7 @@ async function renderDetailStage(slide: SlideItem): Promise<void> {
     frame.addEventListener("click", (ev) => {
       if (annotating) return;
       if ((ev.target as Element).closest("button")) return;
-      flashShowBefore = !flashShowBefore;
-      void renderDetailStage(slide);
+      flashToggleInPlace?.();
     });
 
     attachSvgOverlay(frame, slide, slideShapes);
@@ -1590,8 +2001,12 @@ function render(): void {
 async function saveDraftOrEdit(): Promise<void> {
   if (!payload || !draftAnn) return;
   const rawInput = elAnnInput.value.trim();
+  const wasReject = editorMode === "reject";
+  const targetId = editingAnnId;
+  const prevNote = rejectBaseNote;
+  const prevDraft = { ...draftAnn };
   let note: string;
-  if (editorMode === "reject") {
+  if (wasReject) {
     note = rawInput ? `${rejectBaseNote} [${t("rejectPrefix")}: ${rawInput}]` : rejectBaseNote;
     if (!note) return;
   } else {
@@ -1602,34 +2017,179 @@ async function saveDraftOrEdit(): Promise<void> {
   const slide = list.find((s) => s.id === selectedSlideId) || list[0];
   if (!slide) return;
 
-  const res = await app.callServerTool({
-    name: "save_annotation",
-    arguments: {
-      deck_key: payload.deckKey,
-      annotation_id: editingAnnId,
-      slide_index: getSlideTargetIndex(slide),
-      slide_id: slide.slideId,
-      status: "open",
-      note,
-      kind: draftAnn.kind,
-      x: draftAnn.x,
-      y: draftAnn.y,
-      w: draftAnn.w,
-      h: draftAnn.h,
-      shape_id: draftAnn.shape_id,
-      shape_name: draftAnn.shape_name,
-      text_preview: draftAnn.text_preview,
-    },
-  });
-  const sc = (res.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
-  if (sc.annotations && payload) {
-    payload.annotations = sc.annotations;
+  const targetDeckKey = payload.deckKey;
+  const targetSlideIndex = getSlideTargetIndex(slide);
+  const targetSlideId = slide.slideId;
+  const snap = snapshotAnnotations();
+
+  if (targetId) {
+    payload.annotations = payload.annotations.map((a) =>
+      a.id === targetId
+        ? {
+            ...a,
+            status: "open",
+            note,
+            kind: prevDraft.kind,
+            x: prevDraft.x,
+            y: prevDraft.y,
+            w: prevDraft.w,
+            h: prevDraft.h,
+            shape_id: prevDraft.shape_id,
+            shape_name: prevDraft.shape_name,
+            text_preview: prevDraft.text_preview,
+          }
+        : a,
+    );
+  } else {
+    payload.annotations = [
+      ...payload.annotations,
+      {
+        id: `__opt_${Date.now()}`,
+        slide_index: targetSlideIndex,
+        slide_id: targetSlideId,
+        status: "open",
+        note,
+        kind: prevDraft.kind,
+        x: prevDraft.x,
+        y: prevDraft.y,
+        w: prevDraft.w,
+        h: prevDraft.h,
+        shape_id: prevDraft.shape_id,
+        shape_name: prevDraft.shape_name,
+        text_preview: prevDraft.text_preview,
+        created_at: "",
+        updated_at: "",
+      },
+    ];
   }
   resetAnnEditor();
-  updateTopbarControls();
-  await syncModelContextPills();
-  renderFilmstrip(slide);
-  renderDetailStage(slide);
+
+  if (wasReject && targetId) {
+    recentlyRejectedIds.add(targetId);
+    lastRejectedFlashId = targetId;
+    if (rejectFlashTimer !== null) window.clearTimeout(rejectFlashTimer);
+    rejectFlashTimer = window.setTimeout(() => {
+      if (lastRejectedFlashId === targetId) lastRejectedFlashId = null;
+      rejectFlashTimer = null;
+    }, 1800);
+
+    elSubmitNotes.classList.remove("is-pulse");
+    void elSubmitNotes.offsetWidth;
+    elSubmitNotes.classList.add("is-pulse");
+    if (submitPulseTimer !== null) window.clearTimeout(submitPulseTimer);
+    submitPulseTimer = window.setTimeout(() => {
+      elSubmitNotes.classList.remove("is-pulse");
+      submitPulseTimer = null;
+    }, 1900);
+
+    const openCount = getOpenAnnotations().length;
+    const caps = app.getHostCapabilities();
+    const toastActions: Array<{ label: string; primary?: boolean; onClick: () => void }> = [];
+    if (caps?.message && openCount > 0) {
+      toastActions.push({
+        label: t("toastSendNow"),
+        primary: true,
+        onClick: () => {
+          hideToast();
+          void submitOpenAnnotations();
+        },
+      });
+    }
+    toastActions.push({
+      label: t("toastUndo"),
+      onClick: () => {
+        hideToast();
+        if (!payload) return;
+        const undoSnap = snapshotAnnotations();
+        payload.annotations = payload.annotations.map((a) =>
+          a.id === targetId ? { ...a, status: "addressed", note: prevNote } : a,
+        );
+        recentlyRejectedIds.delete(targetId);
+        refreshAnnotationsUi(slide);
+
+        void enqueueAnnMutation(() =>
+          app.callServerTool({
+            name: "save_annotation",
+            arguments: {
+              deck_key: targetDeckKey,
+              annotation_id: targetId,
+              slide_index: targetSlideIndex,
+              slide_id: targetSlideId,
+              status: "addressed",
+              note: prevNote,
+              kind: prevDraft.kind,
+              x: prevDraft.x,
+              y: prevDraft.y,
+              w: prevDraft.w,
+              h: prevDraft.h,
+              shape_id: prevDraft.shape_id,
+              shape_name: prevDraft.shape_name,
+              text_preview: prevDraft.text_preview,
+            },
+          }),
+        )
+          .then((undoRes) => {
+            const usc = (undoRes.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
+            if (usc.annotations && payload && payload.deckKey === targetDeckKey) {
+              payload.annotations = usc.annotations;
+              refreshAnnotationsUi(slide);
+            }
+            showToast({ message: t("toastUndone"), durationMs: 2200 });
+          })
+          .catch(() => {
+            if (payload && payload.deckKey === targetDeckKey) {
+              payload.annotations = undoSnap;
+              recentlyRejectedIds.add(targetId);
+              refreshAnnotationsUi(slide);
+            }
+            showToast({ message: t("annSyncFailed"), durationMs: 3200 });
+          });
+      },
+    });
+    showToast({
+      message: `${t("toastRejectedPrefix")}${openCount}${t("toastRejectedSuffix")}`,
+      actions: toastActions,
+      durationMs: 6500,
+    });
+  }
+
+  refreshAnnotationsUi(slide);
+
+  try {
+    const res = await enqueueAnnMutation(() =>
+      app.callServerTool({
+        name: "save_annotation",
+        arguments: {
+          deck_key: targetDeckKey,
+          annotation_id: targetId,
+          slide_index: targetSlideIndex,
+          slide_id: targetSlideId,
+          status: "open",
+          note,
+          kind: prevDraft.kind,
+          x: prevDraft.x,
+          y: prevDraft.y,
+          w: prevDraft.w,
+          h: prevDraft.h,
+          shape_id: prevDraft.shape_id,
+          shape_name: prevDraft.shape_name,
+          text_preview: prevDraft.text_preview,
+        },
+      }),
+    );
+    const sc = (res.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
+    if (sc.annotations && payload && payload.deckKey === targetDeckKey) {
+      payload.annotations = sc.annotations;
+      refreshAnnotationsUi(slide);
+    }
+  } catch {
+    if (payload && payload.deckKey === targetDeckKey) {
+      payload.annotations = snap;
+      if (wasReject && targetId) recentlyRejectedIds.delete(targetId);
+      refreshAnnotationsUi(slide);
+    }
+    showToast({ message: t("annSyncFailed"), durationMs: 3200 });
+  }
 }
 
 // Static control bindings
@@ -1637,7 +2197,16 @@ elColSwitch.addEventListener("click", (ev) => {
   const btn = (ev.target as Element).closest("button[data-cols]");
   if (!btn) return;
   gridCols = Number(btn.getAttribute("data-cols") || 2);
+  userPickedGridCols = true;
+  try {
+    window.localStorage?.setItem(GRID_COLS_STORAGE_KEY, String(gridCols));
+  } catch {
+    // ignore storage errors inside sandboxed iframes
+  }
   updateTopbarControls();
+  if (viewMode === "grid" && getGridThumbTier() !== lastGridThumbTier) {
+    renderGridView();
+  }
 });
 
 elOnlyChanged.addEventListener("click", () => {
@@ -1744,6 +2313,9 @@ function applyIncomingPayload(incoming: WorkbenchPayload): void {
 
   const prevDeckKey = payload?.deckKey;
   payload = incoming;
+  for (const a of incoming.annotations) {
+    if (a.status !== "open") recentlyRejectedIds.delete(a.id);
+  }
   if (typeof incoming.revision === "number" && incoming.revision > currentRevision) {
     currentRevision = incoming.revision;
   }
@@ -1885,6 +2457,32 @@ elHmAlpha.addEventListener("input", () => {
   scheduleHeatmapRedraw();
 });
 
+elPresetManageBtn.addEventListener("click", () => {
+  presetMgrOpen = !presetMgrOpen;
+  renderPresetChips();
+  if (presetMgrOpen) elPresetNewInput.focus();
+});
+
+function addCustomPreset(): void {
+  const raw = elPresetNewInput.value.trim();
+  if (!raw) return;
+  const cur = getActivePresets().filter((p) => p !== raw);
+  const next = [...cur, raw].slice(-12);
+  elPresetNewInput.value = "";
+  saveCustomPresets(next);
+}
+
+elPresetAddBtn.addEventListener("click", addCustomPreset);
+elPresetNewInput.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    addCustomPreset();
+  }
+});
+elPresetResetBtn.addEventListener("click", () => {
+  saveCustomPresets(null);
+});
+
 elAnnSave.addEventListener("click", () => {
   void saveDraftOrEdit();
 });
@@ -1892,7 +2490,10 @@ elAnnSave.addEventListener("click", () => {
 elAnnCancel.addEventListener("click", () => {
   resetAnnEditor();
   const slide = getDetailNavigationList().find((s) => s.id === selectedSlideId);
-  if (slide) renderAnnotationTray(slide);
+  if (slide) {
+    syncSvgLayerState(slide);
+    renderAnnotationTray(slide);
+  }
 });
 
 elAnnInput.addEventListener("keydown", (ev) => {
@@ -1902,7 +2503,10 @@ elAnnInput.addEventListener("keydown", (ev) => {
   } else if (ev.key === "Escape") {
     resetAnnEditor();
     const slide = getDetailNavigationList().find((s) => s.id === selectedSlideId);
-    if (slide) renderAnnotationTray(slide);
+    if (slide) {
+      syncSvgLayerState(slide);
+      renderAnnotationTray(slide);
+    }
   }
 });
 
@@ -1916,7 +2520,13 @@ elLightbox.addEventListener("click", (ev) => {
 });
 
 document.addEventListener("keydown", (ev) => {
-  if (document.activeElement === elAnnInput || document.activeElement === elDeckPathInput) return;
+  if (
+    document.activeElement === elAnnInput ||
+    document.activeElement === elDeckPathInput ||
+    document.activeElement === elPresetNewInput
+  ) {
+    return;
+  }
   if (ev.key === "Escape") {
     if (elLightbox.classList.contains("open")) {
       elLightbox.classList.remove("open");
@@ -1941,8 +2551,12 @@ document.addEventListener("keydown", (ev) => {
     renderDetailView();
   } else if (ev.key === " " && compareMode === "flash") {
     ev.preventDefault();
-    flashShowBefore = !flashShowBefore;
-    renderDetailView();
+    if (flashToggleInPlace) {
+      flashToggleInPlace();
+    } else {
+      flashShowBefore = !flashShowBefore;
+      renderDetailView();
+    }
   }
 });
 
@@ -2021,7 +2635,25 @@ window.addEventListener("pagehide", stopLiveSyncLoop);
 
 async function init(): Promise<void> {
   initLang();
+  initPresets();
+  initGridCols();
   syncStaticLocaleLabels();
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => {
+      if (!userPickedGridCols) {
+        const w = getPaneWidth();
+        const autoCols = w > 0 && w <= 420 ? 1 : 2;
+        if (autoCols !== gridCols) {
+          gridCols = autoCols;
+          updateTopbarControls();
+        }
+      }
+      if (viewMode === "grid" && getGridThumbTier() !== lastGridThumbTier) {
+        renderGridView();
+      }
+    });
+    ro.observe(document.body);
+  }
   await app.connect();
   applyHostContext(app.getHostContext());
   updateTopbarControls();

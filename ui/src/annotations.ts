@@ -19,14 +19,33 @@ export interface AnnotationOverlayCallbacks {
   onUpdateGeometry: (item: AnnotationItem) => void;
 }
 
+function isTextLikeShape(s: ShapeHit): boolean {
+  return s.kind === "text" || s.kind === "placeholder" || s.text.trim().length > 0;
+}
+
+function isContentShape(s: ShapeHit): boolean {
+  return isTextLikeShape(s) || s.kind === "table" || s.kind === "chart";
+}
+
+function shapeHitTier(s: ShapeHit): number {
+  if (isTextLikeShape(s)) return 0;
+  if (s.kind === "table" || s.kind === "chart") return 1;
+  const area = s.w * s.h;
+  if (s.kind === "picture") return area < 0.7 ? 2 : 4;
+  return area < 0.35 ? 3 : 4;
+}
+
 export function findHitShapeAt(shapes: ShapeHit[], nx: number, ny: number): ShapeHit | null {
   const hits = shapes.filter(
     (s) => s.w > 0 && s.h > 0 && nx >= s.x && nx <= s.x + s.w && ny >= s.y && ny <= s.y + s.h,
   );
   if (!hits.length) return null;
   hits.sort((a, b) => {
-    if (b.z !== a.z) return b.z - a.z;
-    return a.w * a.h - b.w * b.h;
+    const tierDiff = shapeHitTier(a) - shapeHitTier(b);
+    if (tierDiff !== 0) return tierDiff;
+    const areaDiff = a.w * a.h - b.w * b.h;
+    if (Math.abs(areaDiff) > 1e-6) return areaDiff;
+    return b.z - a.z;
   });
   return hits[0];
 }
@@ -40,6 +59,7 @@ export function findBestOverlappingShape(
 ): ShapeHit | null {
   let best: ShapeHit | null = null;
   let bestScore = 0;
+  const boxArea = rw * rh;
   for (const s of shapes) {
     const x0 = Math.max(rx, s.x);
     const y0 = Math.max(ry, s.y);
@@ -47,14 +67,30 @@ export function findBestOverlappingShape(
     const y1 = Math.min(ry + rh, s.y + s.h);
     if (x1 <= x0 || y1 <= y0) continue;
     const inter = (x1 - x0) * (y1 - y0);
-    const union = rw * rh + s.w * s.h - inter;
-    const score = union > 0 ? inter / union : 0;
+    const shapeArea = s.w * s.h;
+    const union = boxArea + shapeArea - inter;
+    const iou = union > 0 ? inter / union : 0;
+    const coverOfBox = boxArea > 0 ? inter / boxArea : 0;
+    const coverOfShape = shapeArea > 0 ? inter / shapeArea : 0;
+
+    if (shapeHitTier(s) === 4 && iou < 0.6) continue;
+
+    let score = 0;
+    if (isContentShape(s)) {
+      const ok = iou >= 0.08 || coverOfShape >= 0.5 || (coverOfBox >= 0.45 && coverOfShape >= 0.15);
+      if (!ok) continue;
+      score = iou + 0.35 * Math.min(coverOfBox, coverOfShape) + (isTextLikeShape(s) ? 0.25 : 0.1);
+    } else {
+      if (iou < 0.25) continue;
+      score = iou;
+    }
+
     if (score > bestScore) {
       bestScore = score;
       best = s;
     }
   }
-  return bestScore >= 0.05 ? best : null;
+  return best;
 }
 
 function clamp01(v: number): number {
@@ -66,6 +102,7 @@ export class AnnotationSvgLayer {
   private tooltip: HTMLElement;
   private shapes: ShapeHit[] = [];
   private annotations: AnnotationItem[] = [];
+  private draft: DraftAnnotationPayload | null = null;
   private previewResolved: AnnotationItem | null = null;
   private selectedId: string | null = null;
   private annotating = false;
@@ -88,12 +125,14 @@ export class AnnotationSvgLayer {
   setState(opts: {
     shapes: ShapeHit[];
     annotations: AnnotationItem[];
+    draft?: DraftAnnotationPayload | null;
     previewResolved?: AnnotationItem | null;
     selectedId: string | null;
     annotating: boolean;
   }): void {
     this.shapes = opts.shapes;
     this.annotations = opts.annotations;
+    this.draft = opts.draft ?? null;
     this.previewResolved = opts.previewResolved ?? null;
     this.selectedId = opts.selectedId;
     this.annotating = opts.annotating;
@@ -124,6 +163,12 @@ export class AnnotationSvgLayer {
           const dxPx = Math.abs(pt.x - this.dragMode.startX) * rect.width;
           const dyPx = Math.abs(pt.y - this.dragMode.startY) * rect.height;
           if (dxPx > 8 || dyPx > 8) this.dragMode.active = true;
+          if (this.dragMode.active) {
+            const wPct = Math.max(2, Math.round(Math.abs(pt.x - this.dragMode.startX) * 100));
+            const hPct = Math.max(2, Math.round(Math.abs(pt.y - this.dragMode.startY) * 100));
+            this.tooltip.textContent = `${wPct}% × ${hPct}%`;
+            this.tooltip.classList.remove("hidden");
+          }
           this.render();
         } else if (this.dragMode.type === "move") {
           const ann = this.dragMode.ann;
@@ -242,6 +287,7 @@ export class AnnotationSvgLayer {
       }
 
       if (mode.type === "create") {
+        this.tooltip.classList.add("hidden");
         if (mode.active) {
           const x = Math.min(mode.startX, mode.curX);
           const y = Math.min(mode.startY, mode.curY);
@@ -318,8 +364,11 @@ export class AnnotationSvgLayer {
       );
     }
 
-    // 2. Active rubber-band drag box
-    if (this.dragMode && this.dragMode.type === "create" && this.dragMode.active) {
+    // 2. Active rubber-band drag box OR persistent uncommitted draft preview
+    const isActivelyDraggingNew = Boolean(
+      this.dragMode && this.dragMode.type === "create" && this.dragMode.active,
+    );
+    if (isActivelyDraggingNew && this.dragMode && this.dragMode.type === "create") {
       const x = Math.min(this.dragMode.startX, this.dragMode.curX) * 1000;
       const y = Math.min(this.dragMode.startY, this.dragMode.curY) * 1000;
       const w = Math.abs(this.dragMode.curX - this.dragMode.startX) * 1000;
@@ -334,6 +383,28 @@ export class AnnotationSvgLayer {
           class: "svg-draft-box",
         }),
       );
+    } else if (this.draft) {
+      if (this.draft.kind === "box") {
+        this.svg.appendChild(
+          this.el("rect", {
+            x: this.draft.x * 1000,
+            y: this.draft.y * 1000,
+            width: Math.max(12, this.draft.w * 1000),
+            height: Math.max(12, this.draft.h * 1000),
+            rx: 4,
+            class: "svg-draft-box",
+          }),
+        );
+      } else {
+        this.svg.appendChild(
+          this.el("circle", {
+            cx: this.draft.x * 1000,
+            cy: this.draft.y * 1000,
+            r: 12,
+            class: "svg-draft-pin",
+          }),
+        );
+      }
     }
 
     // 3. Existing annotations (merge any active drag preview)

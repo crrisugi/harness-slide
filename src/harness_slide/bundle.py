@@ -217,12 +217,24 @@ def write_diff_bundle(
     return artifacts
 
 
-def _compact_shapes_for_slide(slide: SlideSnapshot | None, max_shapes: int = 80) -> list[dict[str, Any]]:
+def _shape_retention_tier(shape: Any) -> int:
+    if shape.kind in ("text", "placeholder", "table", "chart") or bool((shape.text_preview or "").strip()):
+        return 0
+    if shape.kind == "picture":
+        return 1
+    return 2
+
+
+def _compact_shapes_for_slide(slide: SlideSnapshot | None, max_shapes: int = 200) -> list[dict[str, Any]]:
     if slide is None or not slide.shapes:
         return []
-    # Sort descending by z_order for direct front-to-back SVG hit-testing
-    ordered = sorted(slide.shapes, key=lambda s: (-s.z_order, s.width_norm * s.height_norm))
-    return [s.to_hit_dict() for s in ordered[:max_shapes]]
+    # Prioritize keeping text/content shapes over decorative shapes, then sort front-to-back for hit-testing
+    prioritized = sorted(
+        slide.shapes,
+        key=lambda s: (_shape_retention_tier(s), -s.z_order, s.width_norm * s.height_norm),
+    )[:max_shapes]
+    ordered = sorted(prioritized, key=lambda s: (-s.z_order, s.width_norm * s.height_norm))
+    return [s.to_hit_dict() for s in ordered]
 
 
 def _diff_slot_id(idx: int, alignment: SlideAlignment) -> str:

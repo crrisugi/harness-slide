@@ -221,9 +221,11 @@ class ShapeBox:
     text_preview: str = ""
     font_size_pt: float | None = None
     fill_sig: str = ""
+    hit_top_norm: float | None = None
+    hit_height_norm: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "shape_id": self.shape_id,
             "shape_name": self.shape_name,
             "kind": self.kind,
@@ -240,18 +242,25 @@ class ShapeBox:
             "font_size_pt": round(self.font_size_pt, 1) if self.font_size_pt is not None else None,
             "fill_sig": self.fill_sig,
         }
+        if self.hit_top_norm is not None:
+            data["hit_top_norm"] = round(self.hit_top_norm, 4)
+        if self.hit_height_norm is not None:
+            data["hit_height_norm"] = round(self.hit_height_norm, 4)
+        return data
 
     def to_hit_dict(self) -> dict[str, Any]:
         """Compact hit-testing payload (< 1 KB per slide) for MCP App SVG snap overlay."""
+        y_val = self.hit_top_norm if self.hit_top_norm is not None else self.top_norm
+        h_val = self.hit_height_norm if self.hit_height_norm is not None else self.height_norm
         return {
             "id": self.shape_id,
             "name": self.shape_name,
             "kind": self.kind,
             "z": self.z_order,
             "x": round(self.left_norm, 4),
-            "y": round(self.top_norm, 4),
+            "y": round(y_val, 4),
             "w": round(self.width_norm, 4),
-            "h": round(self.height_norm, 4),
+            "h": round(h_val, 4),
             "text": self.text_preview[:60],
         }
 
@@ -273,6 +282,8 @@ class ShapeBox:
             text_preview=str(data.get("text_preview", "")),
             font_size_pt=float(data["font_size_pt"]) if data.get("font_size_pt") is not None else None,
             fill_sig=str(data.get("fill_sig", "")),
+            hit_top_norm=float(data["hit_top_norm"]) if data.get("hit_top_norm") is not None else None,
+            hit_height_norm=float(data["hit_height_norm"]) if data.get("hit_height_norm") is not None else None,
         )
 
 

@@ -90,6 +90,14 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         assert "lint-drawer" not in rc.content
         assert "filmstrip-bar" in rc.content
         assert "ann-resolved-section" in rc.content
+        assert 'data-cols="1"' in rc.content
+        assert "hs-toast" in rc.content
+        assert "ann-head-hint" in rc.content
+        assert "ann-presets-bar" in rc.content
+        assert "ann-preset-mgr" in rc.content
+        assert "is-stale" in rc.content
+        assert "Preservation Constraints" in rc.content
+        assert "#col-switch { display: none;" not in rc.content
         assert "@container" in rc.content
         assert "确认打回" in rc.content or "\\u786e\\u8ba4\\u6253\\u56de" in rc.content.lower()
         assert "wait_for_deck_update" in rc.content
@@ -195,12 +203,17 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         loaded = (await mcp_server.load_deck(pptx_path=f'"{deck}"')).structuredContent
         assert loaded["deckPath"] == str(deck.resolve())
 
-        # 5. App-only get_slide_image returns Lossless WebP and Thumb WebP
+        # 5. App-only get_slide_image returns Lossless, Medium, and Thumb WebP
         img_lossless = (
             await mcp_server.get_slide_image(deck_key, 1, version="after", quality_tier="lossless")
         ).structuredContent
         assert img_lossless["dataUri"].startswith("data:image/webp;base64,")
         assert img_lossless["width"] == 1280
+        img_medium = (
+            await mcp_server.get_slide_image(deck_key, 1, version="after", quality_tier="medium")
+        ).structuredContent
+        assert img_medium["dataUri"].startswith("data:image/webp;base64,")
+        assert img_medium["width"] == 1024
         img_thumb = (
             await mcp_server.get_slide_image(deck_key, 1, version="after", quality_tier="thumb")
         ).structuredContent
@@ -600,3 +613,63 @@ def test_publish_slides_host_aware_open_hint(tmp_path: Path, monkeypatch):
         assert "Side pane not open yet" not in res_conn.content[0].text
 
     asyncio.run(_run())
+
+
+def test_compact_shapes_preserves_text_over_decorative_shapes():
+    from harness_slide.bundle import build_slide_shapes_map
+    from harness_slide.models import DeckSnapshot, ShapeBox, SlideSnapshot
+
+    shapes = []
+    # 5 low-z_order text shapes (z_order=1..5)
+    for i in range(1, 6):
+        shapes.append(
+            ShapeBox(
+                shape_id=i,
+                shape_name=f"TextBox {i}",
+                kind="text",
+                left_in=1.0,
+                top_in=float(i),
+                width_in=4.0,
+                height_in=0.5,
+                left_norm=0.08,
+                top_norm=0.08 * i,
+                width_norm=0.3,
+                height_norm=0.07,
+                z_order=i,
+                text_preview=f"Important heading {i}",
+            )
+        )
+    # 210 higher-z_order empty decorative shapes (z_order=6..215)
+    for j in range(6, 216):
+        shapes.append(
+            ShapeBox(
+                shape_id=j,
+                shape_name=f"DecorRect {j}",
+                kind="shape",
+                left_in=0.5,
+                top_in=0.5,
+                width_in=10.0,
+                height_in=6.0,
+                left_norm=0.04,
+                top_norm=0.06,
+                width_norm=0.75,
+                height_norm=0.8,
+                z_order=j,
+                text_preview="",
+            )
+        )
+
+    deck = DeckSnapshot(
+        pptx_path="dummy.pptx",
+        file_hash="abc",
+        slide_width_in=13.333,
+        slide_height_in=7.5,
+        slide_count=1,
+        slides=[SlideSnapshot(index=1, slide_id=256, title="Dense Slide", shapes=shapes)],
+    )
+    shapes_map = build_slide_shapes_map(mode="preview", deck=deck)
+    kept = shapes_map["P01"]
+    assert len(kept) <= 200
+    kept_names = {s["name"] for s in kept}
+    for i in range(1, 6):
+        assert f"TextBox {i}" in kept_names

@@ -277,7 +277,7 @@ class _ServerRuntime:
     def get_cached_webp(
         self,
         png_path: Path,
-        quality_tier: Literal["lossless", "thumb"],
+        quality_tier: Literal["lossless", "medium", "thumb"],
     ) -> tuple[str, dict[str, int]]:
         st = png_path.stat()
         cache_key = (str(png_path.resolve()), st.st_mtime_ns, st.st_size, quality_tier)
@@ -289,6 +289,14 @@ class _ServerRuntime:
 
         if quality_tier == "lossless":
             uri, meta = encode_png_to_webp_data_uri(png_path, lossless=True)
+        elif quality_tier == "medium":
+            uri, meta = encode_png_to_webp_data_uri(
+                png_path,
+                lossless=False,
+                max_width=1024,
+                max_height=576,
+                quality=84,
+            )
         else:
             uri, meta = encode_png_to_webp_data_uri(
                 png_path,
@@ -1184,7 +1192,7 @@ def _get_slide_image_sync(
     deck_key: str,
     slide_index: int,
     version: Literal["before", "after", "prev"] = "after",
-    quality_tier: Literal["lossless", "thumb"] = "lossless",
+    quality_tier: Literal["lossless", "medium", "thumb"] = "lossless",
 ) -> CallToolResult:
     key, entry = _RUNTIME.get_deck_entry(deck_key)
     if not key or not entry:
@@ -1223,14 +1231,14 @@ def _get_slide_image_sync(
 @mcp.tool(
     name="get_slide_image",
     title="Get Slide Image",
-    description="App-only tool: fetch a single slide Lossless WebP (detail) or compact WebP (thumb) on demand.",
+    description="App-only tool: fetch a single slide Lossless WebP (detail), Medium WebP (1-col grid), or compact WebP (thumb) on demand.",
     meta=APP_ONLY_META,
 )
 async def get_slide_image(
     deck_key: str,
     slide_index: int,
     version: Literal["before", "after", "prev"] = "after",
-    quality_tier: Literal["lossless", "thumb"] = "lossless",
+    quality_tier: Literal["lossless", "medium", "thumb"] = "lossless",
 ) -> CallToolResult:
     _RUNTIME.mark_pane_active()
     return await anyio.to_thread.run_sync(
