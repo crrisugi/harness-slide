@@ -134,7 +134,7 @@
       <div class="stage-card" id="stage-card"></div>
 
       <div class="ann-tray hidden" id="ann-tray">
-        <div class="ann-head">
+        <div class="ann-head" id="ann-head">
           <span id="ann-head-label">本页批注</span>
           <span class="ann-head-count" id="ann-head-count">0</span>
         </div>
@@ -146,6 +146,10 @@
         </div>
         <div class="ann-empty-hint hidden" id="ann-empty-hint"></div>
         <div id="ann-list" class="ann-list"></div>
+        <div id="ann-resolved-section" class="ann-resolved-section hidden">
+          <button type="button" id="ann-resolved-toggle" class="ann-resolved-toggle" aria-expanded="false"></button>
+          <div id="ann-resolved-list" class="ann-resolved-list hidden"></div>
+        </div>
       </div>
     </div>
 

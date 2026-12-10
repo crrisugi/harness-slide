@@ -894,10 +894,26 @@ button, input {
 .svg-ann-box.selected { fill: rgba(196, 93, 59, 0.2); stroke: var(--hs-accent); stroke-width: 3; }
 .svg-ann-box.addressed { stroke: var(--hs-slate); fill: rgba(75, 115, 140, 0.14); }
 .svg-ann-box.resolved { stroke: var(--hs-sage); fill: rgba(78, 118, 89, 0.08); opacity: 0.7; }
+.svg-resolved-preview { pointer-events: none; }
+.svg-ann-box.resolved-preview {
+  stroke: var(--hs-sage);
+  fill: rgba(78, 118, 89, 0.12);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+  opacity: 0.85;
+  pointer-events: none;
+}
 .svg-pin-circle { fill: var(--hs-accent); stroke: #fff; stroke-width: 2.4; }
 .svg-pin-circle.selected { stroke: var(--hs-amber); stroke-width: 3; }
 .svg-pin-circle.addressed { fill: var(--hs-slate); }
 .svg-pin-circle.resolved { fill: var(--hs-sage); }
+.svg-pin-circle.resolved-preview {
+  fill: var(--hs-sage);
+  stroke: #fff;
+  stroke-width: 2;
+  opacity: 0.9;
+  pointer-events: none;
+}
 .svg-pin-label {
   fill: #fff;
   font-size: 11px;
@@ -985,7 +1001,38 @@ button, input {
 }
 .ann-item + .ann-item { border-top: 1px solid var(--hs-hairline); }
 .ann-item.addressed { background: var(--hs-slate-soft); }
-.ann-item.resolved { opacity: 0.62; }
+.ann-item.resolved { opacity: 0.72; }
+.ann-item.resolved.is-previewing { opacity: 1; background: var(--hs-sage-soft); }
+.ann-item.resolved .ann-item-left { cursor: pointer; }
+
+.ann-resolved-section.has-top-border { border-top: 1px solid var(--hs-hairline); }
+.ann-resolved-toggle {
+  width: 100%;
+  height: 26px;
+  padding: 0 9px;
+  border: none;
+  background: transparent;
+  color: var(--hs-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.ann-resolved-toggle:hover { background: var(--hs-well); color: var(--hs-text); }
+.ann-resolved-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ann-resolved-toggle-left .hs-ico { color: var(--hs-sage); }
+.ann-resolved-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--hs-hairline);
+}
 
 .ann-item-left {
   display: flex;
@@ -1009,7 +1056,8 @@ button, input {
   justify-content: center;
 }
 .ann-item.addressed .ann-num { background: var(--hs-slate); }
-.ann-item.resolved .ann-num { background: var(--hs-sage); }
+.ann-item.resolved .ann-num,
+.ann-num.is-check { background: var(--hs-sage); }
 
 .ann-status-chip {
   font-size: 9.5px;

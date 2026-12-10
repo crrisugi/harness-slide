@@ -40,6 +40,8 @@ let annotating = false;
 let filmCollapsed = false;
 let pickerOpen = false;
 let selectedAnnId: string | null = null;
+let resolvedExpanded = false;
+let previewedResolvedId: string | null = null;
 let draftAnn: DraftAnnotationPayload | null = null;
 let editingAnnId: string | null = null;
 let editorMode: "create" | "edit" | "reject" = "create";
@@ -152,6 +154,7 @@ const elHmEngine = document.getElementById("hm-engine")!;
 
 const elStageCard = document.getElementById("stage-card")!;
 const elAnnTray = document.getElementById("ann-tray")!;
+const elAnnHead = document.getElementById("ann-head")!;
 const elAnnHeadLabel = document.getElementById("ann-head-label")!;
 const elAnnHeadCount = document.getElementById("ann-head-count")!;
 const elAnnEditor = document.getElementById("ann-editor")!;
@@ -161,6 +164,9 @@ const elAnnSave = document.getElementById("ann-save-btn")!;
 const elAnnCancel = document.getElementById("ann-cancel-btn")!;
 const elAnnEmptyHint = document.getElementById("ann-empty-hint")!;
 const elAnnList = document.getElementById("ann-list")!;
+const elAnnResolvedSection = document.getElementById("ann-resolved-section")!;
+const elAnnResolvedToggle = document.getElementById("ann-resolved-toggle")!;
+const elAnnResolvedList = document.getElementById("ann-resolved-list")!;
 
 const elFilmstripBar = document.getElementById("filmstrip-bar")!;
 const elFilmToggle = document.getElementById("btn-film-toggle")!;
@@ -401,6 +407,36 @@ function getAnnotationsForSlide(s: SlideItem): AnnotationItem[] {
   return payload.annotations.filter((a) => a.slide_id === null && a.slide_index === idx);
 }
 
+function getActiveAnnotationsForSlide(s: SlideItem): AnnotationItem[] {
+  return getAnnotationsForSlide(s).filter((a) => a.status !== "resolved");
+}
+
+function getResolvedAnnotationsForSlide(s: SlideItem): AnnotationItem[] {
+  return getAnnotationsForSlide(s).filter((a) => a.status === "resolved");
+}
+
+function getPreviewedResolvedAnnotation(s: SlideItem): AnnotationItem | null {
+  if (!resolvedExpanded || !previewedResolvedId) return null;
+  return getResolvedAnnotationsForSlide(s).find((a) => a.id === previewedResolvedId) ?? null;
+}
+
+function resetSlideAnnUiState(): void {
+  resolvedExpanded = false;
+  previewedResolvedId = null;
+  selectedAnnId = null;
+}
+
+function syncSvgLayerState(slide: SlideItem): void {
+  if (!activeSvgLayer) return;
+  activeSvgLayer.setState({
+    shapes: currentDetailShapes,
+    annotations: getActiveAnnotationsForSlide(slide),
+    previewResolved: getPreviewedResolvedAnnotation(slide),
+    selectedId: selectedAnnId,
+    annotating,
+  });
+}
+
 function getOpenAnnotations(): AnnotationItem[] {
   if (!payload) return [];
   return payload.annotations.filter((a) => a.status === "open");
@@ -528,6 +564,8 @@ async function acceptAllAddressedAnnotations(): Promise<void> {
   const sc = (res.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
   if (sc.annotations && payload) {
     payload.annotations = sc.annotations;
+    selectedAnnId = null;
+    previewedResolvedId = null;
     await syncModelContextPills();
     render();
   }
@@ -789,13 +827,18 @@ function attachSvgOverlay(frame: HTMLElement, slide: SlideItem, shapes: ShapeHit
       elAnnInput.placeholder = t("annPlaceholder");
       elAnnSave.textContent = t("save");
       elAnnTray.classList.remove("hidden");
+      elAnnHead.classList.remove("hidden");
       elAnnEmptyHint.classList.add("hidden");
       elAnnEditor.classList.remove("hidden");
       elAnnInput.focus();
     },
     onSelectAnnotation: (id) => {
       selectedAnnId = id;
-      activeSvgLayer?.render();
+      previewedResolvedId = null;
+      syncSvgLayerState(slide);
+      for (const node of elAnnResolvedList.querySelectorAll(".ann-item.is-previewing")) {
+        node.classList.remove("is-previewing");
+      }
     },
     onUpdateGeometry: (updated) => {
       if (!payload) return;
@@ -830,44 +873,149 @@ function attachSvgOverlay(frame: HTMLElement, slide: SlideItem, shapes: ShapeHit
     },
   });
 
-  activeSvgLayer.setState({
-    shapes,
-    annotations: getAnnotationsForSlide(slide),
-    selectedId: selectedAnnId,
-    annotating,
+  syncSvgLayerState(slide);
+}
+
+function setAnnotationStatus(slide: SlideItem, annId: string, nextStatus: "open" | "resolved"): void {
+  if (!payload) return;
+  void app
+    .callServerTool({
+      name: "resolve_annotations",
+      arguments: {
+        deck_key: payload.deckKey,
+        annotation_ids: [annId],
+        status: nextStatus,
+      },
+    })
+    .then((res) => {
+      const sc = (res.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
+      if (sc.annotations && payload) {
+        payload.annotations = sc.annotations;
+        if (selectedAnnId === annId) selectedAnnId = null;
+        if (previewedResolvedId === annId) previewedResolvedId = null;
+        updateTopbarControls();
+        void syncModelContextPills();
+        renderFilmstrip(slide);
+        void renderDetailStage(slide);
+      }
+    });
+}
+
+function deleteAnnotationById(slide: SlideItem, annId: string): void {
+  if (!payload) return;
+  void app
+    .callServerTool({
+      name: "delete_annotation",
+      arguments: { deck_key: payload.deckKey, annotation_id: annId },
+    })
+    .then((res) => {
+      const sc = (res.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
+      if (sc.annotations && payload) {
+        payload.annotations = sc.annotations;
+        if (selectedAnnId === annId) selectedAnnId = null;
+        if (previewedResolvedId === annId) previewedResolvedId = null;
+        updateTopbarControls();
+        void syncModelContextPills();
+        renderFilmstrip(slide);
+        void renderDetailStage(slide);
+      }
+    });
+}
+
+function buildResolvedAnnotationRow(slide: SlideItem, a: AnnotationItem): HTMLElement {
+  const row = document.createElement("div");
+  const isPreviewing = previewedResolvedId === a.id;
+  row.className = `ann-item resolved${isPreviewing ? " is-previewing" : ""}`;
+
+  const left = document.createElement("div");
+  left.className = "ann-item-left";
+  left.title = t("previewResolvedTitle");
+  left.addEventListener("click", () => {
+    previewedResolvedId = previewedResolvedId === a.id ? null : a.id;
+    selectedAnnId = null;
+    syncSvgLayerState(slide);
+    renderAnnotationTray(slide);
   });
+
+  const badge = document.createElement("span");
+  badge.className = "ann-num is-check";
+  badge.innerHTML = iconSvg("check", 10);
+  left.appendChild(badge);
+
+  if (a.shape_name) {
+    const tag = document.createElement("span");
+    tag.className = "ann-shape-tag";
+    tag.textContent = a.shape_name;
+    left.appendChild(tag);
+  }
+
+  const txt = document.createElement("span");
+  txt.className = "ann-text";
+  txt.textContent = a.note;
+  txt.title = a.note;
+  left.appendChild(txt);
+
+  const actions = document.createElement("div");
+  actions.className = "ann-actions";
+
+  const reopenBtn = document.createElement("button");
+  reopenBtn.type = "button";
+  reopenBtn.className = "hs-ghost-circle";
+  reopenBtn.title = t("reopen");
+  reopenBtn.innerHTML = iconSvg("undo", 12);
+  reopenBtn.addEventListener("click", () => setAnnotationStatus(slide, a.id, "open"));
+  actions.appendChild(reopenBtn);
+
+  const delBtn = document.createElement("button");
+  delBtn.type = "button";
+  delBtn.className = "hs-ghost-circle";
+  delBtn.title = t("del");
+  delBtn.innerHTML = iconSvg("trash", 12);
+  delBtn.addEventListener("click", () => deleteAnnotationById(slide, a.id));
+  actions.appendChild(delBtn);
+
+  row.appendChild(left);
+  row.appendChild(actions);
+  return row;
 }
 
 function renderAnnotationTray(slide: SlideItem): void {
-  const anns = getAnnotationsForSlide(slide);
-  elSlideAnnCount.textContent = String(anns.length);
-  elAnnHeadCount.textContent = String(anns.length);
+  const activeAnns = getActiveAnnotationsForSlide(slide);
+  const resolvedAnns = getResolvedAnnotationsForSlide(slide);
+  if (previewedResolvedId && !resolvedAnns.some((a) => a.id === previewedResolvedId)) {
+    previewedResolvedId = null;
+  }
 
-  // On-demand visibility: hide completely when empty AND not annotating AND no draft open
+  elSlideAnnCount.textContent = String(activeAnns.length);
+  elAnnHeadCount.textContent = String(activeAnns.length);
+
+  // On-demand visibility: hide completely when no active notes, not annotating, no draft, and no resolved items
   const hasDraft = !elAnnEditor.classList.contains("hidden");
-  if (!annotating && anns.length === 0 && !hasDraft) {
+  const showActiveBody = annotating || activeAnns.length > 0 || hasDraft;
+  if (!showActiveBody && resolvedAnns.length === 0) {
     elAnnTray.classList.add("hidden");
     return;
   }
 
   elAnnTray.classList.remove("hidden");
-  elAnnEmptyHint.classList.toggle("hidden", anns.length > 0 || hasDraft);
+  elAnnHead.classList.toggle("hidden", !showActiveBody);
+  elAnnEmptyHint.classList.toggle("hidden", !showActiveBody || activeAnns.length > 0 || hasDraft);
+  elAnnList.classList.toggle("hidden", activeAnns.length === 0);
   elAnnList.innerHTML = "";
 
-  anns.forEach((a, idx) => {
+  activeAnns.forEach((a, idx) => {
     const row = document.createElement("div");
-    row.className = `ann-item${a.status === "addressed" ? " addressed" : a.status === "resolved" ? " resolved" : ""}`;
+    row.className = `ann-item${a.status === "addressed" ? " addressed" : ""}`;
 
     const left = document.createElement("div");
     left.className = "ann-item-left";
     left.addEventListener("click", () => {
       selectedAnnId = a.id;
-      activeSvgLayer?.setState({
-        shapes: currentDetailShapes,
-        annotations: anns,
-        selectedId: selectedAnnId,
-        annotating,
-      });
+      previewedResolvedId = null;
+      syncSvgLayerState(slide);
+      for (const node of elAnnResolvedList.querySelectorAll(".ann-item.is-previewing")) {
+        node.classList.remove("is-previewing");
+      }
     });
 
     const num = document.createElement("span");
@@ -876,10 +1024,10 @@ function renderAnnotationTray(slide: SlideItem): void {
 
     left.appendChild(num);
 
-    if (a.status === "addressed" || a.status === "resolved") {
+    if (a.status === "addressed") {
       const chip = document.createElement("span");
-      chip.className = `ann-status-chip ${a.status === "addressed" ? "is-addressed" : "is-resolved"}`;
-      chip.textContent = a.status === "addressed" ? t("statusAddressed") : t("statusResolved");
+      chip.className = "ann-status-chip is-addressed";
+      chip.textContent = t("statusAddressed");
       left.appendChild(chip);
     }
 
@@ -898,28 +1046,6 @@ function renderAnnotationTray(slide: SlideItem): void {
 
     const actions = document.createElement("div");
     actions.className = "ann-actions";
-
-    const setStatus = (nextStatus: "open" | "resolved") => {
-      if (!payload) return;
-      void app
-        .callServerTool({
-          name: "resolve_annotations",
-          arguments: {
-            deck_key: payload.deckKey,
-            annotation_ids: [a.id],
-            status: nextStatus,
-          },
-        })
-        .then((res) => {
-          const sc = (res.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
-          if (sc.annotations && payload) {
-            payload.annotations = sc.annotations;
-            updateTopbarControls();
-            void syncModelContextPills();
-            renderDetailStage(slide);
-          }
-        });
-    };
 
     const editBtn = document.createElement("button");
     editBtn.type = "button";
@@ -945,26 +1071,20 @@ function renderAnnotationTray(slide: SlideItem): void {
       elAnnInput.placeholder = t("annPlaceholder");
       elAnnSave.textContent = t("save");
       elAnnTray.classList.remove("hidden");
+      elAnnHead.classList.remove("hidden");
       elAnnEmptyHint.classList.add("hidden");
       elAnnEditor.classList.remove("hidden");
       elAnnInput.focus();
     });
 
-    if (a.status === "open") {
-      const acceptBtn = document.createElement("button");
-      acceptBtn.type = "button";
-      acceptBtn.className = "ann-pass-pill";
-      acceptBtn.innerHTML = `${iconSvg("check", 11)}<span>${t("pass")}</span>`;
-      acceptBtn.addEventListener("click", () => setStatus("resolved"));
-      actions.appendChild(acceptBtn);
-      actions.appendChild(editBtn);
-    } else if (a.status === "addressed") {
-      const acceptBtn = document.createElement("button");
-      acceptBtn.type = "button";
-      acceptBtn.className = "ann-pass-pill";
-      acceptBtn.innerHTML = `${iconSvg("check", 11)}<span>${t("pass")}</span>`;
-      acceptBtn.addEventListener("click", () => setStatus("resolved"));
+    const acceptBtn = document.createElement("button");
+    acceptBtn.type = "button";
+    acceptBtn.className = "ann-pass-pill";
+    acceptBtn.innerHTML = `${iconSvg("check", 11)}<span>${t("pass")}</span>`;
+    acceptBtn.addEventListener("click", () => setAnnotationStatus(slide, a.id, "resolved"));
+    actions.appendChild(acceptBtn);
 
+    if (a.status === "addressed") {
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
       rejectBtn.className = "ann-reject-pill";
@@ -988,52 +1108,46 @@ function renderAnnotationTray(slide: SlideItem): void {
         elAnnInput.placeholder = t("rejectPlaceholder");
         elAnnSave.textContent = t("confirmReject");
         elAnnTray.classList.remove("hidden");
+        elAnnHead.classList.remove("hidden");
         elAnnEmptyHint.classList.add("hidden");
         elAnnEditor.classList.remove("hidden");
         elAnnInput.focus();
       });
-
-      actions.appendChild(acceptBtn);
       actions.appendChild(rejectBtn);
-      actions.appendChild(editBtn);
-    } else {
-      const reopenBtn = document.createElement("button");
-      reopenBtn.type = "button";
-      reopenBtn.className = "hs-ghost-circle";
-      reopenBtn.title = t("reopen");
-      reopenBtn.innerHTML = iconSvg("undo", 12);
-      reopenBtn.addEventListener("click", () => setStatus("open"));
-      actions.appendChild(reopenBtn);
     }
+    actions.appendChild(editBtn);
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "hs-ghost-circle";
     delBtn.title = t("del");
     delBtn.innerHTML = iconSvg("trash", 12);
-    delBtn.addEventListener("click", () => {
-      if (!payload) return;
-      void app
-        .callServerTool({
-          name: "delete_annotation",
-          arguments: { deck_key: payload.deckKey, annotation_id: a.id },
-        })
-        .then((res) => {
-          const sc = (res.structuredContent ?? {}) as { annotations?: AnnotationItem[] };
-          if (sc.annotations && payload) {
-            payload.annotations = sc.annotations;
-            updateTopbarControls();
-            void syncModelContextPills();
-            renderDetailStage(slide);
-          }
-        });
-    });
+    delBtn.addEventListener("click", () => deleteAnnotationById(slide, a.id));
 
     actions.appendChild(delBtn);
     row.appendChild(left);
     row.appendChild(actions);
     elAnnList.appendChild(row);
   });
+
+  if (resolvedAnns.length === 0) {
+    elAnnResolvedSection.classList.add("hidden");
+    resolvedExpanded = false;
+    elAnnResolvedList.classList.add("hidden");
+    elAnnResolvedList.innerHTML = "";
+  } else {
+    elAnnResolvedSection.classList.remove("hidden");
+    elAnnResolvedSection.classList.toggle("has-top-border", showActiveBody);
+    elAnnResolvedToggle.setAttribute("aria-expanded", String(resolvedExpanded));
+    elAnnResolvedToggle.innerHTML = `<span class="ann-resolved-toggle-left">${iconSvg("check", 11)}<span>${t("resolvedSection")} (${resolvedAnns.length})</span></span>${iconSvg(resolvedExpanded ? "chevronUp" : "chevronDown", 12)}`;
+    elAnnResolvedList.classList.toggle("hidden", !resolvedExpanded);
+    elAnnResolvedList.innerHTML = "";
+    if (resolvedExpanded) {
+      for (const a of resolvedAnns) {
+        elAnnResolvedList.appendChild(buildResolvedAnnotationRow(slide, a));
+      }
+    }
+  }
 }
 
 function applyFitModeClass(): void {
@@ -1093,6 +1207,7 @@ function renderFilmstrip(activeSlide: SlideItem): void {
     item.addEventListener("click", () => {
       if (s.id === selectedSlideId) return;
       resetAnnEditor();
+      resetSlideAnnUiState();
       selectedSlideId = s.id;
       renderDetailView();
     });
@@ -1635,6 +1750,7 @@ function applyIncomingPayload(incoming: WorkbenchPayload): void {
 
   if (incoming.mode === "empty") {
     resetAnnEditor();
+    resetSlideAnnUiState();
     pickerOpen = true;
     viewMode = "grid";
     selectedSlideId = null;
@@ -1644,10 +1760,12 @@ function applyIncomingPayload(incoming: WorkbenchPayload): void {
     if (prevDeckKey && prevDeckKey === incoming.deckKey) {
       if (selectedSlideId && !incoming.slides.some((s) => s.id === selectedSlideId)) {
         resetAnnEditor();
+        resetSlideAnnUiState();
         selectedSlideId = incoming.slides[0]?.id ?? null;
       }
     } else {
       resetAnnEditor();
+      resetSlideAnnUiState();
       viewMode = "grid";
       selectedSlideId = incoming.slides[0]?.id ?? null;
     }
@@ -1721,6 +1839,7 @@ elDeckPathInput.addEventListener("keydown", (ev) => {
 
 elBackGrid.addEventListener("click", () => {
   resetAnnEditor();
+  resetSlideAnnUiState();
   viewMode = "grid";
   render();
 });
@@ -1730,13 +1849,18 @@ elAnnotateBtn.addEventListener("click", () => {
   elAnnotateBtn.classList.toggle("pin-active", annotating);
   const list = getDetailNavigationList();
   const slide = list.find((s) => s.id === selectedSlideId);
-  if (slide && activeSvgLayer) {
-    activeSvgLayer.setState({
-      shapes: currentDetailShapes,
-      annotations: getAnnotationsForSlide(slide),
-      selectedId: selectedAnnId,
-      annotating,
-    });
+  if (slide) {
+    syncSvgLayerState(slide);
+    renderAnnotationTray(slide);
+  }
+});
+
+elAnnResolvedToggle.addEventListener("click", () => {
+  resolvedExpanded = !resolvedExpanded;
+  if (!resolvedExpanded) previewedResolvedId = null;
+  const slide = getDetailNavigationList().find((s) => s.id === selectedSlideId);
+  if (slide) {
+    syncSvgLayerState(slide);
     renderAnnotationTray(slide);
   }
 });
@@ -1807,10 +1931,12 @@ document.addEventListener("keydown", (ev) => {
   const idx = list.findIndex((s) => s.id === selectedSlideId);
   if (ev.key === "ArrowLeft" && idx > 0) {
     resetAnnEditor();
+    resetSlideAnnUiState();
     selectedSlideId = list[idx - 1].id;
     renderDetailView();
   } else if (ev.key === "ArrowRight" && idx >= 0 && idx < list.length - 1) {
     resetAnnEditor();
+    resetSlideAnnUiState();
     selectedSlideId = list[idx + 1].id;
     renderDetailView();
   } else if (ev.key === " " && compareMode === "flash") {

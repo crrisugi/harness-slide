@@ -89,6 +89,7 @@ def test_mcp_app_resources_tools_and_full_roundtrip(tmp_path: Path, monkeypatch)
         assert "lint-badge" not in rc.content
         assert "lint-drawer" not in rc.content
         assert "filmstrip-bar" in rc.content
+        assert "ann-resolved-section" in rc.content
         assert "@container" in rc.content
         assert "确认打回" in rc.content or "\\u786e\\u8ba4\\u6253\\u56de" in rc.content.lower()
         assert "wait_for_deck_update" in rc.content

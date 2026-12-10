@@ -66,6 +66,7 @@ export class AnnotationSvgLayer {
   private tooltip: HTMLElement;
   private shapes: ShapeHit[] = [];
   private annotations: AnnotationItem[] = [];
+  private previewResolved: AnnotationItem | null = null;
   private selectedId: string | null = null;
   private annotating = false;
   private callbacks: AnnotationOverlayCallbacks;
@@ -87,11 +88,13 @@ export class AnnotationSvgLayer {
   setState(opts: {
     shapes: ShapeHit[];
     annotations: AnnotationItem[];
+    previewResolved?: AnnotationItem | null;
     selectedId: string | null;
     annotating: boolean;
   }): void {
     this.shapes = opts.shapes;
     this.annotations = opts.annotations;
+    this.previewResolved = opts.previewResolved ?? null;
     this.selectedId = opts.selectedId;
     this.annotating = opts.annotating;
     if (!this.annotating) {
@@ -430,5 +433,65 @@ export class AnnotationSvgLayer {
         this.svg.appendChild(g);
       }
     });
+
+    // 4. Optional read-only ghost preview for a single resolved annotation
+    if (this.previewResolved) {
+      const ann = this.previewResolved;
+      if (ann.kind === "box") {
+        const bx = ann.x * 1000;
+        const by = ann.y * 1000;
+        const bw = Math.max(12, ann.w * 1000);
+        const bh = Math.max(12, ann.h * 1000);
+        this.svg.appendChild(
+          this.el("rect", {
+            x: bx,
+            y: by,
+            width: bw,
+            height: bh,
+            rx: 4,
+            class: "svg-ann-box resolved-preview",
+          }),
+        );
+        const badgeG = this.el("g", { class: "svg-resolved-preview" });
+        badgeG.appendChild(
+          this.el("circle", {
+            cx: bx,
+            cy: by,
+            r: 12,
+            class: "svg-pin-circle resolved-preview",
+          }),
+        );
+        const txt = this.el("text", {
+          x: bx,
+          y: by + 4,
+          "text-anchor": "middle",
+          class: "svg-pin-label",
+        });
+        txt.textContent = "✓";
+        badgeG.appendChild(txt);
+        this.svg.appendChild(badgeG);
+      } else {
+        const cx = ann.x * 1000;
+        const cy = ann.y * 1000;
+        const g = this.el("g", { class: "svg-resolved-preview" });
+        g.appendChild(
+          this.el("circle", {
+            cx,
+            cy,
+            r: 13,
+            class: "svg-pin-circle resolved-preview",
+          }),
+        );
+        const txt = this.el("text", {
+          x: cx,
+          y: cy + 4,
+          "text-anchor": "middle",
+          class: "svg-pin-label",
+        });
+        txt.textContent = "✓";
+        g.appendChild(txt);
+        this.svg.appendChild(g);
+      }
+    }
   }
 }
